@@ -2,6 +2,8 @@ const mongoose = require('mongoose');
 const Agency = require('../models/Agency');
 const Formulario = require('../models/Formulario');
 const RegistroFormulario = require('../models/RegistroFormulario');
+const { enqueueAutomaticDc3Job } = require('../formatosGeneradores/dc3/services/dc3Service');
+const { logConsoleEvent } = require('../utils/serverLogger');
 const {
   PRIVACY_NOTICE_VERSION,
   calculateFormStatus,
@@ -201,7 +203,7 @@ async function createPublicRegistro(req, res, next) {
     }
 
     try {
-      await RegistroFormulario.create({
+      const registro = await RegistroFormulario.create({
         formularioId: form._id,
         trabajador: {
           nombreCompleto: participant.nombreCompleto,
@@ -230,7 +232,16 @@ async function createPublicRegistro(req, res, next) {
           fechaAceptacion: now,
           version: PRIVACY_NOTICE_VERSION,
         },
+        dc3: { queueStatus: 'pending' },
       });
+      try {
+        await enqueueAutomaticDc3Job(registro._id);
+      } catch (error) {
+        logConsoleEvent('dc3_auto_queue_failed', {
+          registrationId: String(registro._id),
+          message: String(error?.message || 'No se pudo agregar el registro a la cola DC3.').slice(0, 500),
+        });
+      }
     } catch (error) {
       await releaseParticipantReservation(form._id, revision);
       if (error?.code === 11000) {
@@ -242,6 +253,7 @@ async function createPublicRegistro(req, res, next) {
     return res.status(201).json({
       success: true,
       message: 'Tu registro se recibió correctamente.',
+      dc3Status: 'pending',
     });
   } catch (error) {
     return next(error);

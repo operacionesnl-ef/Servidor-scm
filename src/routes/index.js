@@ -18,6 +18,7 @@ const googleDriveRoutes = require('./googleDriveRoutes');
 const forReportRoutes = require('../formatosGeneradores/for/routes/forReportRoutes');
 const repRoutes = require('../formatosGeneradores/rep/routes/repRoutes');
 const revRoutes = require('../formatosGeneradores/rev/routes/revRoutes');
+const dc3Routes = require('../formatosGeneradores/dc3/routes/dc3Routes');
 const requireAuth = require('../middlewares/requireAuth');
 
 const denyConsultor = (req, res, next) => {
@@ -68,5 +69,6 @@ router.use('/google-drive', googleDriveRoutes);
 router.use('/for-aud-amb', forReportRoutes);
 router.use('/rep', repRoutes);
 router.use('/rev', revRoutes);
+router.use('/dc3', dc3Routes);
 
 module.exports = router;

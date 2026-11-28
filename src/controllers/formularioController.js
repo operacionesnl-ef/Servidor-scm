@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const Agency = require('../models/Agency');
 const Formulario = require('../models/Formulario');
 const RegistroFormulario = require('../models/RegistroFormulario');
+const { DC3_CONSTANTS } = require('../formatosGeneradores/dc3/services/generardc3');
 const {
   calculateCloseDate,
   calculateFormStatus,
@@ -534,11 +535,12 @@ async function exportFormularioRegistros(req, res, next) {
       { header: 'Nombre', key: 'nombre', width: 30 },
       { header: 'CURP', key: 'curp', width: 22 },
       { header: 'Puesto', key: 'puesto', width: 24 },
+      { header: 'Ocupación', key: 'ocupacion', width: 24 },
       { header: 'Marca', key: 'marca', width: 24 },
       { header: 'Agencia', key: 'agencia', width: 30 },
       { header: 'Razón social', key: 'razonSocial', width: 36 },
       { header: 'RFC', key: 'rfc', width: 18 },
-      { header: 'Nombre DC3 completo', key: 'nombreCurso', width: 40 },
+      { header: 'Curso', key: 'nombreCurso', width: 40 },
       { header: 'Área temática', key: 'areaTematica', width: 24 },
       { header: 'Agente capacitador', key: 'agenteCapacitador', width: 30 },
       { header: 'Fecha inicio', key: 'fechaInicio', width: 16 },
@@ -552,20 +554,21 @@ async function exportFormularioRegistros(req, res, next) {
         nombre: excelCell(registro.trabajador.nombreCompleto),
         curp: excelCell(registro.trabajador.curp),
         puesto: excelCell(registro.trabajador.puesto),
+        ocupacion: excelCell(registro.trabajador.puesto),
         marca: excelCell(registro.marcaId),
         agencia: excelCell(registro.datosAgencia.nombreAgencia),
         razonSocial: excelCell(registro.datosAgencia.razonSocial),
         rfc: excelCell(registro.datosAgencia.rfc || rfcByAgencyId.get(String(registro.agenciaId))),
         nombreCurso: excelCell(registro.datosConstancia.nombreCurso || formulario.nombreCurso),
         areaTematica: excelCell(registro.datosConstancia.areaTematica || formulario.areaTematica),
-        agenteCapacitador: excelCell(registro.trabajador.agenteCapacitador || formulario.agenteCapacitador),
+        agenteCapacitador: excelCell(DC3_CONSTANTS.AGENTE_CAPACITADOR),
         fechaInicio: excelDateCell(
           registro.datosConstancia.fechaInicioVigencia
             || formulario.configuracionFechas?.fechaCurso
             || formulario.configuracionFechas?.fechaInicioVigencia,
         ),
         fechaFin: excelDateCell(registro.datosConstancia.fechaFinVigencia || formulario.configuracionFechas?.fechaFinVigencia),
-        duracion: '8 horas',
+        duracion: DC3_CONSTANTS.DURACION_HORAS,
       }).commit();
     }
     sheet.commit();

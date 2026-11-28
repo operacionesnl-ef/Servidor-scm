@@ -144,6 +144,7 @@ test('exports the saved agency RFC or falls back to the current agency RFC for o
     'nombre',
     'curp',
     'puesto',
+    'ocupacion',
     'marca',
     'agencia',
     'razonSocial',
@@ -160,11 +161,12 @@ test('exports the saved agency RFC or falls back to the current agency RFC for o
     'Nombre',
     'CURP',
     'Puesto',
+    'Ocupación',
     'Marca',
     'Agencia',
     'Razón social',
     'RFC',
-    'Nombre DC3 completo',
+    'Curso',
     'Área temática',
     'Agente capacitador',
     'Fecha inicio',
@@ -172,9 +174,10 @@ test('exports the saved agency RFC or falls back to the current agency RFC for o
     'Duración',
   ]);
   assert.deepEqual(Object.keys(exportedRows[0]), expectedKeys);
+  assert.equal(exportedRows[0].ocupacion, exportedRows[0].puesto);
   assert.deepEqual(
     [exportedRows[0].nombreCurso, exportedRows[0].areaTematica, exportedRows[0].agenteCapacitador],
-    ['Curso completo DC3', 'Seguridad', 'Agente capacitador'],
+    ['Curso completo DC3', 'Seguridad', 'Héctor Arturo Moreno Chapa STPS: MOCH581215NP4'],
   );
   assert.deepEqual(
     [exportedRows[0].fechaInicio, exportedRows[0].fechaFin, exportedRows[0].duracion],
