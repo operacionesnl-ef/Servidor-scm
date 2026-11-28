@@ -54,6 +54,12 @@ const registroFormularioSchema = new mongoose.Schema(
       fechaAceptacion: { type: Date, required: true },
       version: { type: String, required: true },
     },
+    dc3: {
+      queueStatus: { type: String, enum: ['pending', 'queued'] },
+      queuedAt: { type: Date, default: null },
+      queueAttempts: { type: Number, min: 0, default: 0 },
+      queueRetryAt: { type: Date, default: null },
+    },
     estado: { type: String, enum: ['valido', 'invalidado'], default: 'valido' },
     fechaRegistro: { type: Date, default: Date.now, immutable: true },
     revision: { type: revisionSchema, default: () => ({}) },
@@ -68,5 +74,6 @@ registroFormularioSchema.index(
 registroFormularioSchema.index({ formularioId: 1, fechaRegistro: -1 });
 registroFormularioSchema.index({ formularioId: 1, marcaId: 1, agenciaId: 1, fechaRegistro: -1 });
 registroFormularioSchema.index({ formularioId: 1, 'trabajador.nombreCompleto': 1 });
+registroFormularioSchema.index({ 'dc3.queueStatus': 1, fechaRegistro: 1 });
 
 module.exports = mongoose.model('RegistroFormulario', registroFormularioSchema);

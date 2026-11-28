@@ -18,6 +18,7 @@ const { startRepExcelWorker } = require('./formatosGeneradores/rep/services/repE
 const { startRepAnxWorker } = require('./formatosGeneradores/rep/services/repAnxWorker');
 const { startRevExcelWorker } = require('./formatosGeneradores/rev/services/revExcelWorker');
 const { startGenerationQueue } = require('./formatosGeneradores/services/generationQueue');
+const { startDc3Worker } = require('./formatosGeneradores/dc3/services/dc3Worker');
 const { logServerEvent } = require('./utils/serverLogger');
 const { logStartup } = require('./utils/consoleLogger');
 const { getHealth } = require('./controllers/healthController');
@@ -191,6 +192,7 @@ connectDB().then(async () => {
   await startRepAnxWorker();
   await startRevExcelWorker();
   await startGenerationQueue();
+  await startDc3Worker();
   startActivityLogCleanupWorker();
   startCalendarReminderWorker();
   startMonthlyRecalendarizationWorker();

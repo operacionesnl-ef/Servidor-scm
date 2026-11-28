@@ -8,10 +8,6 @@ const sharp = require('sharp');
 
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
-// ============================================
-// CONFIGURACIÓN
-// ============================================
-
 const MODEL = '@cf/black-forest-labs/flux-1-schnell';
 
 const IMAGE_CONFIG = {
@@ -22,11 +18,6 @@ const IMAGE_CONFIG = {
   finalHeight: 2107,
   quality: 92,
 };
-
-// ============================================
-// PROMPT MAESTRO
-// ============================================
-
 
 function buildMasterPrompt(course, norms) {
   const prompt = `
@@ -86,18 +77,11 @@ Return only the image.
   return prompt;
 }
 
-
-
-// ============================================
-// GENERADOR DE IMÁGENES
-// ============================================
-
 async function generateImage({
   course,
   norms,
   outputFile = 'portada-curso.jpg',
 }) {
-  // Validar entradas
   if (!course || typeof course !== 'string') {
     throw new Error('Debes proporcionar el nombre del curso.');
   }
@@ -106,7 +90,6 @@ async function generateImage({
     throw new Error('Debes proporcionar las normas aplicables.');
   }
 
-  // Credenciales
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 
   const apiToken =
@@ -125,7 +108,6 @@ async function generateImage({
     );
   }
 
-  // Construir prompt
   const prompt = buildMasterPrompt(course, norms);
 
   console.log('\n====================================');
@@ -137,7 +119,6 @@ async function generateImage({
   console.log(`Pasos: ${IMAGE_CONFIG.steps}`);
   console.log('====================================\n');
 
-  // Solicitud a Cloudflare
   const response = await fetch(
     `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${MODEL}`,
     {
@@ -153,7 +134,6 @@ async function generateImage({
     }
   );
 
-  // Procesar respuesta
   let data;
 
   try {
@@ -182,7 +162,6 @@ async function generateImage({
     );
   }
 
-  // Validar imagen recibida
   if (
     typeof data.result?.image !== 'string' ||
     !data.result.image
@@ -201,7 +180,6 @@ async function generateImage({
     throw new Error('La imagen recibida está vacía.');
   }
 
-  // Ajustar dimensiones exactas con Sharp
   console.log('Procesando imagen con Sharp...');
 
   const finalImage = await sharp(imageBuffer)
@@ -218,7 +196,6 @@ async function generateImage({
     })
     .toBuffer();
 
-  // Guardar archivo
   const outputPath = outputFile ? path.resolve(outputFile) : null;
 
   if (outputPath) {
@@ -229,7 +206,6 @@ async function generateImage({
     await fs.writeFile(outputPath, finalImage);
   }
 
-  // Verificar dimensiones finales
   const metadata = await sharp(finalImage).metadata();
 
   if (
@@ -258,10 +234,6 @@ async function generateImage({
     size: finalImage.length,
   };
 }
-
-// ============================================
-// EJECUCIÓN DESDE TERMINAL
-// ============================================
 
 if (require.main === module) {
   const course = process.argv[2];
