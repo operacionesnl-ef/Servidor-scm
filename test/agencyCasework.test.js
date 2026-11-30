@@ -247,13 +247,14 @@ test('monthly visit uses agency consultant relation and creates exactly one cale
   }
 });
 
-test('rescheduling a completed inspection with a stale event link reopens its monthly confirmation', async () => {
+test('allows rescheduling a completed inspection when its linked calendar event is gone', async () => {
   const originals = {
     agencyFindById: Agency.findById,
+    inspectionFindOneAndUpdate: AgencyMonthlyInspection.findOneAndUpdate,
     inspectionUpdateOne: AgencyMonthlyInspection.updateOne,
-    inspectionFindOne: AgencyMonthlyInspection.findOne,
     inspectionFindById: AgencyMonthlyInspection.findById,
     calendarExists: CalendarEvent.exists,
+    calendarFind: CalendarEvent.find,
     calendarCreate: CalendarEvent.create,
   };
   const agencyId = new mongoose.Types.ObjectId();
@@ -263,9 +264,11 @@ test('rescheduling a completed inspection with a stale event link reopens its mo
     _id: recordId,
     agencyId,
     period: '2026-10',
-    authorizationStatus: 'authorized',
+    authorizationStatus: 'pending',
     visitStatus: 'completed',
+    scheduleStatus: 'scheduled',
     calendarEventId: staleEventId,
+    attendanceStatus: 'pending',
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -277,19 +280,17 @@ test('rescheduling a completed inspection with a stale event link reopens its mo
       consultantId: new mongoose.Types.ObjectId(),
     }),
   });
-  AgencyMonthlyInspection.updateOne = async (filter, update) => {
-    if (filter._id && filter.calendarEventId === staleEventId) {
-      record.calendarEventId = null;
-      record.visitStatus = 'scheduled';
-    } else if (filter._id && filter.calendarEventId === null) {
-      record.calendarEventId = update.$set.calendarEventId;
-      record.visitStatus = update.$set.visitStatus;
-    }
+  AgencyMonthlyInspection.findOneAndUpdate = async () => record;
+  AgencyMonthlyInspection.updateOne = async (_filter, update) => {
+    Object.assign(record, update.$set);
     return { modifiedCount: 1 };
   };
-  AgencyMonthlyInspection.findOne = async () => record;
   AgencyMonthlyInspection.findById = () => ({ lean: async () => record });
-  CalendarEvent.exists = async ({ _id }) => Boolean(createdEvent && _id.equals(createdEvent._id));
+  CalendarEvent.exists = async () => false;
+  CalendarEvent.find = () => ({
+    select() { return this; },
+    lean: async () => [],
+  });
   CalendarEvent.create = async (input) => {
     createdEvent = input;
     return input;
@@ -306,15 +307,63 @@ test('rescheduling a completed inspection with a stale event link reopens its mo
     }, res, (error) => { throw error; });
     assert.equal(res.statusCode, 201);
     assert.equal(record.visitStatus, 'scheduled');
+    assert.equal(record.scheduleStatus, 'scheduled');
     assert.equal(res.body.data.record.visitStatus, 'scheduled');
     assert.equal(res.body.data.record.calendarEventId, String(createdEvent._id));
   } finally {
     Agency.findById = originals.agencyFindById;
+    AgencyMonthlyInspection.findOneAndUpdate = originals.inspectionFindOneAndUpdate;
     AgencyMonthlyInspection.updateOne = originals.inspectionUpdateOne;
-    AgencyMonthlyInspection.findOne = originals.inspectionFindOne;
     AgencyMonthlyInspection.findById = originals.inspectionFindById;
     CalendarEvent.exists = originals.calendarExists;
+    CalendarEvent.find = originals.calendarFind;
     CalendarEvent.create = originals.calendarCreate;
+  }
+});
+
+test('still blocks rescheduling a completed visit while its calendar event exists', async () => {
+  const originals = {
+    agencyFindById: Agency.findById,
+    inspectionFindOneAndUpdate: AgencyMonthlyInspection.findOneAndUpdate,
+    calendarExists: CalendarEvent.exists,
+  };
+  const agencyId = new mongoose.Types.ObjectId();
+  const eventId = new mongoose.Types.ObjectId();
+  const record = {
+    _id: new mongoose.Types.ObjectId(),
+    agencyId,
+    period: '2026-10',
+    authorizationStatus: 'authorized',
+    visitStatus: 'completed',
+    calendarEventId: eventId,
+  };
+  Agency.findById = () => ({
+    select: async () => ({
+      _id: agencyId,
+      nombre: 'Agencia Norte',
+      consultantId: new mongoose.Types.ObjectId(),
+    }),
+  });
+  AgencyMonthlyInspection.findOneAndUpdate = async () => record;
+  CalendarEvent.exists = async () => true;
+  try {
+    const res = response();
+    await scheduleMonthlyVisit({
+      params: { id: String(agencyId), period: '2026-10' },
+      user: { _id: new mongoose.Types.ObjectId() },
+      body: {
+        startAt: '2026-10-20T10:00:00-06:00',
+        endAt: '2026-10-20T11:00:00-06:00',
+      },
+    }, res, (error) => { throw error; });
+
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.body.code, 'MONTHLY_VISIT_ALREADY_COMPLETED');
+    assert.equal(record.visitStatus, 'completed');
+  } finally {
+    Agency.findById = originals.agencyFindById;
+    AgencyMonthlyInspection.findOneAndUpdate = originals.inspectionFindOneAndUpdate;
+    CalendarEvent.exists = originals.calendarExists;
   }
 });
 

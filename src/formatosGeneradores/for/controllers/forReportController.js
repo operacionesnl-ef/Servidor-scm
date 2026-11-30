@@ -32,13 +32,13 @@ const {
 const { kickForReportExcelWorker } = require('../services/forReportExcelWorker');
 const { syncForReportMonthlyFile } = require('../services/forMonthlyFileSync');
 const { resolveReviewPeriod } = require('../../../utils/reviewPeriod');
-const { canSavePeriod } = require('../../../utils/reportPeriodAccess');
+const { canSavePeriod, currentMexicoPeriod } = require('../../../utils/reportPeriodAccess');
 const { enqueueGeneration } = require('../../services/generationQueue');
 const {
   TEMPLATE_VERSION,
 } = require('../services/forReportExcelGenerator');
 
-const ACCESS_ROLES = new Set(['admin', 'developer', 'consultor']);
+const ACCESS_ROLES = new Set(['admin', 'developer', 'user', 'consultor', 'organizador']);
 const ADMIN_ROLES = new Set(['admin', 'developer']);
 const IMAGE_EXTENSIONS = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 
@@ -76,13 +76,16 @@ async function getAccessibleAgency(user, agencyId) {
   return agency;
 }
 
-function canEditSavedReports(user) {
+function canEditSavedReports(user, report) {
   const role = String(user?.rol || '').trim().toLowerCase();
-  return ADMIN_ROLES.has(role) || (role === 'consultor' && user?.canEditForReports === true);
+  const reportPeriod = String(report?.generalData?.inspectionDate || '').slice(0, 7);
+  return ADMIN_ROLES.has(role) || reportPeriod === currentMexicoPeriod();
 }
 
-function requireAdmin(req) {
-  if (!canEditSavedReports(req.user)) throw new RequestError(403, 'Solo un administrador puede modificar reportes guardados o sus imágenes.');
+function requireCanEditSavedReport(req) {
+  if (!canEditSavedReports(req.user, req.forReport)) {
+    throw new RequestError(403, 'No tienes permiso para modificar reportes de un período anterior.');
+  }
 }
 
 function requireCanCreate(req) {
@@ -292,9 +295,6 @@ async function queueForReportExcel(req, res, next) {
 
 async function getForReportExcelStatus(req, res, next) {
   try {
-    if (!canRequestReportExcel(req)) {
-      throw new RequestError(403, 'No tienes permiso para consultar el estado del Excel.');
-    }
     const stored = req.forReport.generatedExcel?.toObject
       ? req.forReport.generatedExcel.toObject()
       : req.forReport.generatedExcel;
@@ -330,9 +330,6 @@ async function getForReportExcelStatus(req, res, next) {
 
 async function downloadForReportExcel(req, res, next) {
   try {
-    if (!canRequestReportExcel(req)) {
-      throw new RequestError(403, 'No tienes permiso para abrir el Excel generado.');
-    }
     const generatedExcel = req.forReport.generatedExcel;
     if (generatedExcel?.status !== 'ready'
       || generatedExcel.reportRevision !== req.forReport.revision
@@ -457,7 +454,7 @@ async function saveReportContent(req, res, next) {
     }
     const previousRevision = report.revision;
     const contentChanged = reconcileReportContent(report, value, req.user._id);
-    if (!isNew && String(req.user.rol || '').toLowerCase() === 'consultor' && !canEditSavedReports(req.user)) {
+    if (!isNew && String(req.user.rol || '').toLowerCase() === 'consultor' && !canEditSavedReports(req.user, report)) {
       if (contentChanged) {
         throw new RequestError(403, 'Los consultores solo pueden crear reportes; no pueden modificarlos después de guardarlos.');
       }
@@ -498,7 +495,7 @@ async function saveReportContent(req, res, next) {
 
 async function updateForReport(req, res, next) {
   try {
-    requireAdmin(req);
+    requireCanEditSavedReport(req);
     const { errors, value } = validateReportPayload(req.body);
     if (errors.length) throw new RequestError(422, 'El contenido del reporte no es válido.', errors);
     if (!Number.isInteger(req.body.expectedRevision) || req.body.expectedRevision !== req.forReport.revision) {
@@ -576,7 +573,7 @@ async function uploadReportImage(req, res, next) {
     const canUploadAsCreator = role === 'consultor'
       && req.forReport.status === 'draft'
       && String(req.forReport.createdBy) === String(req.user._id);
-    if (!canUploadAsCreator) requireAdmin(req);
+    if (!canUploadAsCreator) requireCanEditSavedReport(req);
     const { evidenceId, imageId } = req.params;
     if (!IDENTIFIER_PATTERN.test(evidenceId) || !IDENTIFIER_PATTERN.test(imageId)) {
       throw new RequestError(400, 'El identificador de evidencia o imagen no es válido.');
@@ -686,7 +683,7 @@ async function streamReportImage(req, res, next) {
 
 async function removeReportImage(req, res, next) {
   try {
-    requireAdmin(req);
+    requireCanEditSavedReport(req);
     const evidence = req.forReport.evidence.find((entry) => (
       entry.evidenceId === req.params.evidenceId && entry.status === 'active'
     ));

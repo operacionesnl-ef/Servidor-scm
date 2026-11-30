@@ -98,14 +98,22 @@ test('does not load a report when the consultant is not assigned to its agency',
   assert.match(res.body.message, /no tienes acceso asignado/i);
 });
 
-test('does not allow a regular user role to update a report', async () => {
-  const res = makeResponse();
-  await controller.updateForReport({
-    body: {},
-    forReport: { revision: 1 },
-    user: { _id: '507f1f77bcf86cd799439011', rol: 'user' },
-  }, res, (error) => { throw error; });
-  assert.equal(res.statusCode, 403);
+test('allows every role to reach current-period FOR updates', async () => {
+  const currentPeriod = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(new Date());
+  const inspectionDate = `${currentPeriod.find(({ type }) => type === 'year')?.value}-${currentPeriod.find(({ type }) => type === 'month')?.value}-01`;
+  for (const rol of ['user', 'organizador', 'consultor']) {
+    const res = makeResponse();
+    await controller.updateForReport({
+      body: {},
+      forReport: { revision: 1, generalData: { inspectionDate } },
+      user: { _id: '507f1f77bcf86cd799439011', rol },
+    }, res, (error) => { throw error; });
+    assert.equal(res.statusCode, 422, `${rol} should pass report edit authorization`);
+  }
 });
 
 test('persists the visit number submitted for a new report', async () => {
@@ -188,17 +196,52 @@ test('rejects an update with a stale revision without saving', async () => {
   assert.equal(saveCalled, false);
 });
 
-test('rejects consultant updates to an existing report', async () => {
-  let saveCalled = false;
+test('allows every report-access role to inspect and download an existing FOR Excel', async () => {
+  for (const rol of ['user', 'organizador', 'consultor']) {
+    const report = {
+      revision: 3,
+      generatedExcel: {
+        status: 'ready',
+        reportRevision: 3,
+        templateVersion: '1.1',
+      },
+    };
+    const statusResponse = makeResponse();
+    await controller.getForReportExcelStatus({
+      forReport: report,
+      user: { rol },
+    }, statusResponse, (error) => { throw error; });
+    assert.equal(statusResponse.statusCode, 200, `${rol} should see the file status`);
+
+    const downloadResponse = makeResponse();
+    await controller.downloadForReportExcel({
+      forReport: report,
+      user: { rol },
+    }, downloadResponse, (error) => { throw error; });
+    assert.equal(downloadResponse.statusCode, 404, `${rol} should reach file availability checks`);
+  }
+});
+
+test('denies users from editing a previous-period FOR report', async () => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(new Date());
+  const previousMonth = new Date(Date.UTC(
+    Number(parts.find(({ type }) => type === 'year')?.value),
+    Number(parts.find(({ type }) => type === 'month')?.value) - 2,
+    1,
+  ));
+  const inspectionDate = previousMonth.toISOString().slice(0, 10);
   const res = makeResponse();
   await controller.updateForReport({
     body: {},
-    forReport: { revision: 1, save: async () => { saveCalled = true; } },
-    user: { _id: '507f1f77bcf86cd799439011', rol: 'consultor' },
+    forReport: { revision: 1, generalData: { inspectionDate } },
+    user: { _id: '507f1f77bcf86cd799439011', rol: 'user' },
   }, res, (error) => { throw error; });
 
   assert.equal(res.statusCode, 403);
-  assert.equal(saveCalled, false);
 });
 
 test('requeues a ready report when its generated Excel file is missing', async () => {
