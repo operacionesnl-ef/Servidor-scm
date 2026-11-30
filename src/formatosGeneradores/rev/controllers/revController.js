@@ -10,7 +10,7 @@ const { syncRevReportMonthlyFile } = require('../services/revMonthlyFileSync');
 const { kickRevExcelWorker } = require('../services/revExcelWorker');
 const { enqueueGeneration } = require('../../services/generationQueue');
 const { buildDownloadFileName, TEMPLATE_VERSION } = require('../services/revExcelGenerator');
-const { canSavePeriod } = require('../../../utils/reportPeriodAccess');
+const { canSavePeriod, currentMexicoPeriod } = require('../../../utils/reportPeriodAccess');
 const {
   CHECK_FIELDS,
   CHECK_VALUES,
@@ -18,7 +18,7 @@ const {
   TYPE_FIELDS,
 } = require('../revOptions');
 
-const ALLOWED_ROLES = new Set(['admin', 'developer', 'consultor']);
+const ALLOWED_ROLES = new Set(['admin', 'developer', 'user', 'consultor', 'organizador']);
 const ADMIN_ROLES = new Set(['admin', 'developer']);
 const REPORT_ID_PATTERN = /^REV-[a-f\d-]{36}$/i;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{8,100}$/;
@@ -60,6 +60,12 @@ async function getAccessibleAgency(user, agencyId) {
 function canEdit(user) {
   const role = String(user?.rol || '').trim().toLowerCase();
   return ADMIN_ROLES.has(role) || (role === 'consultor' && user?.canEditForReports === true);
+}
+
+function canEditSavedReport(user, report) {
+  const role = String(user?.rol || '').trim().toLowerCase();
+  const reportPeriod = String(report?.generalData?.inspectionDate || '').slice(0, 7);
+  return ADMIN_ROLES.has(role) || reportPeriod === currentMexicoPeriod();
 }
 
 function canCreate(user) {
@@ -232,7 +238,9 @@ async function getRevReport(req, res) {
 async function updateRevReport(req, res, next) {
   try {
     const report = req.revReport;
-    if (!canEdit(req.user)) throw new RevRequestError(403, 'No tienes permiso para modificar este REV.');
+    if (!canEditSavedReport(req.user, req.revReport)) {
+      throw new RevRequestError(403, 'No tienes permiso para modificar un REV de un período anterior.');
+    }
     if (req.body.expectedRevision !== report.revision) throw new RevRequestError(409, 'El REV cambió; actualiza los datos antes de guardar.');
     const errors = validateData({ ...req.body, agencyId: report.agencyId });
     if (errors.length) throw new RevRequestError(400, errors.join(' '));

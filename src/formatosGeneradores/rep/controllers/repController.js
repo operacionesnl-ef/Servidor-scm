@@ -21,7 +21,7 @@ const { kickRepExcelWorker } = require('../services/repExcelWorker');
 const { kickRepAnxWorker } = require('../services/repAnxWorker');
 const { enqueueGeneration } = require('../../services/generationQueue');
 const { logConsoleEvent } = require('../../../utils/serverLogger');
-const { canSavePeriod } = require('../../../utils/reportPeriodAccess');
+const { canSavePeriod, currentMexicoPeriod } = require('../../../utils/reportPeriodAccess');
 const { getReviewIntervalMonths } = require('../../../utils/reviewPeriod');
 const {
   buildDownloadFileName,
@@ -38,7 +38,7 @@ const {
   buildAnxFileName,
 } = require('../../anx/services/anxPowerPointGenerator');
 
-const ACCESS_ROLES = new Set(['admin', 'developer', 'consultor']);
+const ACCESS_ROLES = new Set(['admin', 'developer', 'user', 'consultor', 'organizador']);
 const ADMIN_ROLES = new Set(['admin', 'developer']);
 const REPORT_ID_PATTERN = /^REP-[a-f\d-]{36}$/i;
 const IMAGE_ID_PATTERN = /^[A-Za-z0-9_-]{8,100}$/;
@@ -104,12 +104,13 @@ function getAgencyBrand(agency) {
 
 function canEditReport(user, report) {
   const role = String(user?.rol || '').trim().toLowerCase();
-  return ADMIN_ROLES.has(role) || (role === 'consultor' && user?.canEditForReports === true);
+  const reportPeriod = String(report?.generalData?.inspectionDate || '').slice(0, 7);
+  return ADMIN_ROLES.has(role) || reportPeriod === currentMexicoPeriod();
 }
 
 function requireCanEdit(user, report) {
   if (!canEditReport(user, report)) {
-    throw new RepRequestError(403, 'Solo un administrador o un consultor autorizado puede modificar este REP.');
+    throw new RepRequestError(403, 'No tienes permiso para modificar un REP de un período anterior.');
   }
 }
 
@@ -772,9 +773,6 @@ async function queueRepExcel(req, res, next) {
 
 async function getRepExcelStatus(req, res, next) {
   try {
-    if (!canGenerateReport(req.user, req.repReport)) {
-      throw new RepRequestError(403, 'No tienes permiso para consultar la generación del REP.');
-    }
     const stored = req.repReport.generatedExcel;
     const current = stored?.estado === 'ready'
       && stored.reportRevision === req.repReport.revision
@@ -800,9 +798,6 @@ async function getRepExcelStatus(req, res, next) {
 async function downloadRepExcel(req, res, next) {
   try {
     const report = req.repReport;
-    if (!canGenerateReport(req.user, report)) {
-      throw new RepRequestError(403, 'No tienes permiso para descargar el REP.');
-    }
     const generated = report.generatedExcel;
     if (generated?.status !== 'ready'
       || generated.reportRevision !== report.revision
@@ -927,9 +922,6 @@ async function getRepAnxStatus(req, res, next) {
 async function downloadRepAnx(req, res, next) {
   try {
     const report = req.repReport;
-    if (!canGenerateReport(req.user, report)) {
-      throw new RepRequestError(403, 'No tienes permiso para descargar el anexo fotográfico.');
-    }
     const anx = await ANX.findOne({ reporteId: report.reportId }).lean();
     const generated = anx?.archivoGenerado;
     if (generated?.estado !== 'ready'

@@ -284,13 +284,55 @@ async function scheduleMonthlyVisit(req, res, next) {
       { new: true, upsert: true, setDefaultsOnInsert: true },
     );
 
-    // ── Bloquear reprogramación si la visita ya fue completada ───────────
+    // ── Solo bloquear si una visita completada aún existe en el calendario ─
     if (record.visitStatus === 'completed') {
-      return res.status(409).json({
-        success: false,
-        message: 'La visita de este período ya fue marcada como realizada y no puede reprogramarse.',
-        code: 'MONTHLY_VISIT_ALREADY_COMPLETED',
-      });
+      const completedEventExists = record.calendarEventId
+        && await CalendarEvent.exists({
+          _id: record.calendarEventId,
+          agencyId: agency._id,
+          type: 'agency_visit',
+        });
+      if (completedEventExists) {
+        return res.status(409).json({
+          success: false,
+          message: 'La visita de este período ya fue marcada como realizada y no puede reprogramarse.',
+          code: 'MONTHLY_VISIT_ALREADY_COMPLETED',
+        });
+      }
+
+      const staleCalendarEventId = record.calendarEventId || null;
+      const reopened = await AgencyMonthlyInspection.updateOne(
+        {
+          _id: record._id,
+          visitStatus: 'completed',
+          calendarEventId: staleCalendarEventId,
+        },
+        {
+          $set: {
+            calendarEventId: null,
+            visitStatus: 'pending',
+            scheduleStatus: 'pending',
+            scheduleReason: '',
+            attendanceStatus: null,
+            attendanceConfirmedBy: null,
+            attendanceConfirmedAt: null,
+          },
+        },
+      );
+      if (!reopened.modifiedCount) {
+        return res.status(409).json({
+          success: false,
+          message: 'El estado de la visita cambió mientras se intentaba reprogramar. Recarga la página.',
+          code: 'MONTHLY_VISIT_CONCURRENT',
+        });
+      }
+      record.calendarEventId = null;
+      record.visitStatus = 'pending';
+      record.scheduleStatus = 'pending';
+      record.scheduleReason = '';
+      record.attendanceStatus = null;
+      record.attendanceConfirmedBy = null;
+      record.attendanceConfirmedAt = null;
     }
 
     const availability = await validateCalendarSlots([{
