@@ -7,13 +7,13 @@ const JSZip = require('jszip');
 const { EJSON } = mongoose.mongo.BSON;
 const { getResourceMetrics } = require('../services/resourceMonitor');
 const Agency = require('../models/Agency');
-const AgencyMonthlyFiles = require('../models/AgencyMonthlyFiles');
-const AgencyRefreshJob = require('../models/AgencyRefreshJob');
+const AgencyHistory = require('../models/AgencyHistory');
+require('../models/AgencyMonthlyFiles');
+require('../models/AgencyRefreshJob');
 const MailLog = require('../models/Maillog');
+const User = require('../models/User');
 require('../models/AuthSession');
 
-const FILE_FIELDS = ['archivo1', 'archivo2', 'archivo3', 'archivo4'];
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SENSITIVE_EXPORT_PATHS = {
   User: ['autenticacion.passwordHash', 'tokenUnico'],
   AuthSession: ['tokenHash'],
@@ -38,14 +38,6 @@ function getPeriod(query, now = new Date()) {
   };
 }
 
-function isCompleteFile(file) {
-  return Boolean(
-    file &&
-    typeof file.nombre === 'string' && file.nombre.trim() &&
-    typeof file.ruta === 'string' && file.ruta.trim()
-  );
-}
-
 async function getDashboard(req, res, next) {
   const period = getPeriod(req.query);
   if (period.error) {
@@ -53,11 +45,8 @@ async function getDashboard(req, res, next) {
   }
 
   try {
-    const [agencies, monthlyRecords, mailLogs, latestIntegrityByAgency] = await Promise.all([
-      Agency.find().select('nombre correo status archivos').lean(),
-      AgencyMonthlyFiles.find({
-        period: `${period.year}-${String(period.month).padStart(2, '0')}`,
-      }).select('agencyId archivos').lean(),
+    const [agencies, mailLogs, consultants] = await Promise.all([
+      Agency.find().select('status').lean(),
       MailLog.find({
         $or: [
           { year: period.year, month: period.month },
@@ -68,113 +57,49 @@ async function getDashboard(req, res, next) {
           },
         ],
       })
-        .select('year month totalEnviados totalFallidos recipients.agencyId recipients.status')
+        .select('year month totalEnviados totalFallidos')
         .lean(),
-      AgencyRefreshJob.aggregate([
-        {
-          $match: {
-            jobType: 'integrity',
-            year: period.year,
-            month: period.month,
-            status: { $in: ['completed', 'completed_with_issues'] },
-          },
-        },
-        { $sort: { createdAt: -1 } },
-        { $unwind: '$results' },
-        {
-          $group: {
-            _id: '$results.agencyId',
-            checks: { $first: '$results.checks' },
-            createdAt: { $first: '$createdAt' },
-          },
-        },
-      ]),
+      User.find({ rol: 'consultor' }).select('_id').lean(),
     ]);
 
     const activeAgencies = agencies.filter((agency) => agency.status === 'activa');
-    const monthlyFilesByAgency = new Map(monthlyRecords.map((record) => [
-      String(record.agencyId),
-      record.archivos || {},
-    ]));
-    const missingEmailAgencies = agencies.filter((agency) => (
-      typeof agency.correo !== 'string' || !EMAIL_PATTERN.test(agency.correo.trim())
-    ));
-    const completeFileSlots = activeAgencies.reduce((total, agency) => (
-      total + FILE_FIELDS.filter((field) => {
-        return isCompleteFile(monthlyFilesByAgency.get(String(agency._id))?.[field]);
-      }).length
-    ), 0);
-    const requiredFileSlots = activeAgencies.length * FILE_FIELDS.length;
-    const emailedByAgency = new Map();
     let sentEmails = 0;
     let failedEmails = 0;
 
     for (const log of mailLogs) {
       sentEmails += log.totalEnviados || 0;
       failedEmails += log.totalFallidos || 0;
-      for (const recipient of log.recipients || []) {
-        if (recipient.status !== 'sent' || !recipient.agencyId) continue;
-        const agencyId = String(recipient.agencyId);
-        emailedByAgency.set(agencyId, (emailedByAgency.get(agencyId) || 0) + 1);
-      }
     }
-
-    const agencyById = new Map(agencies.map((agency) => [String(agency._id), agency]));
-    const agenciesEmailed = [...emailedByAgency.entries()].map(([agencyId, sentCount]) => {
-      const agency = agencyById.get(agencyId);
-      return agency
-        ? { id: agencyId, nombre: agency.nombre, correo: agency.correo, sentCount }
-        : { id: agencyId, nombre: null, correo: null, sentCount };
-    });
-
-    const activeIds = new Set(activeAgencies.map((agency) => String(agency._id)));
-    let verifiedFiles = 0;
-    let checkedFiles = 0;
-    let agenciesWithIntegrityCheck = 0;
-    let latestCheckAt = null;
-    for (const result of latestIntegrityByAgency) {
-      if (!activeIds.has(String(result._id)) || !Array.isArray(result.checks)) continue;
-      agenciesWithIntegrityCheck += 1;
-      const checks = result.checks;
-      checkedFiles += checks.length;
-      verifiedFiles += checks.filter((check) => check.status === 'ok').length;
-      if (!latestCheckAt || result.createdAt > latestCheckAt) latestCheckAt = result.createdAt;
-    }
+    const consultantIds = consultants.map(({ _id }) => _id);
+    const consultantHistory = consultantIds.length
+      ? await AgencyHistory.find({ actorId: { $in: consultantIds } })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(6)
+        .populate('actorId', 'nombre')
+        .populate('agencyId', 'nombre')
+        .lean()
+      : [];
 
     return res.json({
       period: { year: period.year, month: period.month, start: period.start, end: period.end },
       agencies: {
         total: agencies.length,
         active: activeAgencies.length,
-        missingEmail: missingEmailAgencies.length,
-        missingEmailList: missingEmailAgencies.map(({ _id, nombre, correo }) => ({
-          id: String(_id),
-          nombre,
-          correo: correo || null,
-        })),
-        emailedCount: agenciesEmailed.length,
-        emailed: agenciesEmailed,
       },
       mail: {
         batches: mailLogs.length,
         sent: sentEmails,
         failed: failedEmails,
       },
-      fileDataCompleteness: {
-        completeSlots: completeFileSlots,
-        requiredSlots: requiredFileSlots,
-        percentage: requiredFileSlots ? (completeFileSlots / requiredFileSlots) * 100 : 0,
-        basis: 'Archivos presentes y asociados al período seleccionado, entre cuatro espacios por agencia activa actual.',
-      },
-      integrityVerification: {
-        checkedAgencies: agenciesWithIntegrityCheck,
-        uncheckedActiveAgencies: activeAgencies.length - agenciesWithIntegrityCheck,
-        verifiedFiles,
-        checkedFiles,
-        percentage: checkedFiles ? (verifiedFiles / checkedFiles) * 100 : 0,
-        latestCheckAt,
-        basis: 'Última verificación completada por agencia para el período seleccionado; solo estado ok cuenta como verificado.',
-      },
+      recentConsultantActivity: consultantHistory
+        .map((entry) => ({
+          id: String(entry._id),
+          consultant: entry.actorId?.nombre || entry.actorName || '',
+          action: entry.summary,
+          agency: entry.agencyId?.nombre || '',
+          at: entry.createdAt,
+        }))
+        .filter((entry) => entry.consultant && entry.action),
     });
   } catch (error) {
     return next(error);

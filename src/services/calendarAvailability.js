@@ -53,7 +53,7 @@ function validateWorkingSlot(slot, period) {
   if (startMinute < workHours.opening || endMinute > workHours.closing) {
     const message = workHours.closing === 12 * 60
       ? 'El horario seleccionado no está disponible. Los sábados, las visitas deben programarse entre 09:00 y 12:00.'
-      : 'El horario seleccionado no está disponible. De lunes a viernes, las visitas deben programarse entre 08:00 y 17:00.';
+      : 'El horario seleccionado no está disponible. De lunes a viernes, las visitas deben iniciar a partir de las 08:00 y terminar el mismo día.';
     return { error: message };
   }
   return { error: null };

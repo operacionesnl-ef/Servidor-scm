@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const Agency = require('../models/Agency');
 const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
 const CalendarEvent = require('../models/CalendarEvent');
+const MailJob = require('../models/MailJob');
 const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
 const { notifyAgencyConsultants } = require('../services/consultantNotifications');
@@ -16,6 +17,10 @@ const {
   getAgencyConsultantFilter,
   getAgencyConsultants,
 } = require('../utils/agencyConsultants');
+const {
+  getInspectionVisitEmailKey,
+  getInspectionVisitEmailState,
+} = require('../utils/inspectionVisitEmail');
 
 const AUTHORIZATION_STATUSES = new Set(['pending', 'authorized', 'unauthorized']);
 
@@ -65,6 +70,30 @@ function serializeRecord(record) {
   };
 }
 
+async function getVisitEmailState(record) {
+  const defaultState = getInspectionVisitEmailState(null, record?.agencyId);
+  if (!record?.calendarEventId || record.visitStatus !== 'scheduled') return defaultState;
+
+  const event = await CalendarEvent.findOne({
+    _id: record.calendarEventId,
+    agencyId: record.agencyId,
+    type: 'agency_visit',
+  }).select('_id startAt endAt').lean();
+  if (!event) return defaultState;
+
+  const key = getInspectionVisitEmailKey({
+    agencyId: record.agencyId,
+    period: record.period,
+    calendarEventId: event._id,
+    startAt: event.startAt,
+    endAt: event.endAt,
+  });
+  const job = await MailJob.findOne({ inspectionVisitKey: key })
+    .select('_id status results error templateKey')
+    .lean();
+  return getInspectionVisitEmailState(job, record.agencyId);
+}
+
 async function findAgencyOr404(agencyId, res) {
   const agency = await Agency.findById(agencyId)
     .select('_id nombre consultantId auxiliaryConsultantId status');
@@ -84,7 +113,10 @@ async function getMonthlyInspection(req, res, next) {
       agencyId: req.params.id,
       period: req.params.period,
     }).lean();
-    return success(res, { record: record ? serializeRecord(record) : null }, 'Monthly inspection fetched');
+    const visitEmail = await getVisitEmailState(record);
+    return success(res, {
+      record: record ? { ...serializeRecord(record), visitEmail } : null,
+    }, 'Monthly inspection fetched');
   } catch (error) {
     return next(error);
   }

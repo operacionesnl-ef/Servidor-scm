@@ -21,7 +21,7 @@ const userSchema = new mongoose.Schema(
       passwordHash: { type: String },
       ultimoAcceso: { type: Date },
     },
-    // Un developer puede habilitar a consultores para generar reportes REV guardados.
+    // Campo heredado; la generación REV ahora se autoriza al consultor creador.
     canEditForReports: { type: Boolean, default: false },
     readNotificationIds: { type: [String], default: [] },
     quickViewHiddenNotifications: { type: [String], default: [] },

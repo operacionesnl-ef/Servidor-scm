@@ -1,7 +1,9 @@
 const mongoose = require('mongoose');
 const { google } = require('googleapis');
 const Agency = require('../models/Agency');
+const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
 const AgencyMonthlyFiles = require('../models/AgencyMonthlyFiles');
+const CalendarEvent = require('../models/CalendarEvent');
 const MailJob = require('../models/MailJob');
 const MailLog = require('../models/Maillog');
 const Template = require('../models/Template');
@@ -13,6 +15,7 @@ const {
 const { logServerEvent } = require('../utils/serverLogger');
 const { mergeEmailLists } = require('../utils/emailList');
 const { getFilePeriod } = require('../utils/agencyFileRefreshUtils');
+const { getInspectionVisitEmailKey } = require('../utils/inspectionVisitEmail');
 
 const CODE_TO_KEY = { ANX: 'archivo1', FOR: 'archivo2', REP: 'archivo3', REV: 'archivo4' };
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -58,6 +61,7 @@ function serializeJob(job) {
   return {
     id: String(job._id),
     status: job.status,
+    templateKey: job.templateKey,
     templateName: job.templateName,
     year: job.year,
     month: job.month,
@@ -75,7 +79,9 @@ function serializeJob(job) {
 
 async function createMailJob(req, res, next) {
   try {
-    const { agencyIds, templateKey, subject, message, year, month, googleAccessToken } = req.body || {};
+    const {
+      agencyIds, templateKey, subject, message, year, month, googleAccessToken, inspectionVisit,
+    } = req.body || {};
     if (
       !Array.isArray(agencyIds) || agencyIds.length === 0 || agencyIds.length > 500 ||
       !agencyIds.every((id) => mongoose.isValidObjectId(id)) ||
@@ -87,6 +93,73 @@ async function createMailJob(req, res, next) {
       typeof googleAccessToken !== 'string' || !googleAccessToken.trim()
     ) {
       return res.status(400).json({ message: 'Selecciona destinatarios, plantilla, período y autorización válidos.' });
+    }
+
+    if (inspectionVisit !== undefined && (
+      !inspectionVisit
+      || typeof inspectionVisit !== 'object'
+      || Array.isArray(inspectionVisit)
+      || Object.keys(inspectionVisit).some((field) => !['calendarEventId', 'startAt', 'endAt'].includes(field))
+      || !mongoose.isValidObjectId(inspectionVisit.calendarEventId)
+      || typeof inspectionVisit.startAt !== 'string'
+      || typeof inspectionVisit.endAt !== 'string'
+      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(inspectionVisit.startAt)
+      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(inspectionVisit.endAt)
+      || !Number.isFinite(new Date(inspectionVisit.startAt).getTime())
+      || !Number.isFinite(new Date(inspectionVisit.endAt).getTime())
+      || new Date(inspectionVisit.endAt) <= new Date(inspectionVisit.startAt)
+    )) {
+      return res.status(400).json({ message: 'Los datos de la visita para el correo no son válidos.' });
+    }
+
+    const selectedIds = [...new Set(agencyIds.map(String))];
+    const period = `${Number(year)}-${String(Number(month)).padStart(2, '0')}`;
+    let visitEmailContext;
+    let visitEmailKey;
+    if (inspectionVisit !== undefined) {
+      if (!['admin', 'developer'].includes(req.user?.rol)) {
+        return res.status(403).json({ message: 'Solo administración puede enviar correos de visitas.' });
+      }
+      if (selectedIds.length !== 1) {
+        return res.status(400).json({ message: 'Un correo de visita debe tener una sola agencia destinataria.' });
+      }
+
+      const startAt = new Date(inspectionVisit.startAt);
+      const endAt = new Date(inspectionVisit.endAt);
+      const [record, event] = await Promise.all([
+        AgencyMonthlyInspection.findOne({
+          agencyId: selectedIds[0],
+          period,
+          visitStatus: 'scheduled',
+          calendarEventId: inspectionVisit.calendarEventId,
+        }).select('_id').lean(),
+        CalendarEvent.findOne({
+          _id: inspectionVisit.calendarEventId,
+          agencyId: selectedIds[0],
+          type: 'agency_visit',
+          startAt,
+          endAt,
+        }).select('_id startAt endAt').lean(),
+      ]);
+      if (!record || !event) {
+        return res.status(409).json({
+          message: 'La fecha de la visita cambió o ya no está programada. Actualiza Inspecciones e inténtalo de nuevo.',
+        });
+      }
+
+      visitEmailContext = {
+        agencyId: selectedIds[0],
+        period,
+        calendarEventId: event._id,
+        startAt: event.startAt,
+        endAt: event.endAt,
+      };
+      visitEmailKey = getInspectionVisitEmailKey(visitEmailContext);
+      if (await MailJob.exists({ inspectionVisitKey: visitEmailKey })) {
+        return res.status(409).json({
+          message: 'Ya existe un envío para esta fecha de visita. Revisa el estado antes de intentar nuevamente.',
+        });
+      }
     }
 
     const existingJob = await MailJob.exists({ owner: req.user._id, status: { $in: ['queued', 'processing'] } });
@@ -117,14 +190,12 @@ async function createMailJob(req, res, next) {
     const template = await Template.findOne({ key: templateKey.trim().toLowerCase(), activa: true });
     if (!template) return res.status(400).json({ message: 'La plantilla seleccionada ya no está disponible o está inactiva.' });
 
-    const selectedIds = [...new Set(agencyIds.map(String))];
     const agencies = await Agency.find({ _id: { $in: selectedIds } });
     const agenciesById = new Map(agencies.map((agency) => [String(agency._id), agency]));
     if (agenciesById.size !== selectedIds.length) {
       return res.status(400).json({ message: 'Una o más agencias seleccionadas ya no existen. Actualiza la lista e inténtalo de nuevo.' });
     }
 
-    const period = `${Number(year)}-${String(Number(month)).padStart(2, '0')}`;
     const monthlyRecords = await AgencyMonthlyFiles.find({
       agencyId: { $in: selectedIds },
       period,
@@ -181,6 +252,10 @@ async function createMailJob(req, res, next) {
       month: Number(month),
       subject: subject.trim(),
       message,
+      ...(visitEmailContext ? {
+        inspectionVisit: visitEmailContext,
+        inspectionVisitKey: visitEmailKey,
+      } : {}),
       globalAttachments: template.archivosGlobales.map(({ driveId, nombre }) => ({ driveId, nombre })),
       recipients,
       total: recipients.length,
@@ -197,6 +272,13 @@ async function createMailJob(req, res, next) {
     return res.status(202).json(serializeJob(job));
   } catch (error) {
     if (error.message?.startsWith('Falta el archivo')) return res.status(400).json({ message: error.message });
+    if (error.code === 11000 && (
+      error.keyPattern?.inspectionVisitKey || error.message?.includes('inspectionVisitKey')
+    )) {
+      return res.status(409).json({
+        message: 'Ya existe un envío para esta fecha de visita. Revisa el estado antes de intentar nuevamente.',
+      });
+    }
     return next(error);
   }
 }

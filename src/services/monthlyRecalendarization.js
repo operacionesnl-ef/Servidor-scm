@@ -145,7 +145,7 @@ function isFederalHoliday(date) {
 function getWorkingHours(date) {
   if (isFederalHoliday(date)) return null;
   const day = weekday(date);
-  if (day >= 1 && day <= 5) return { opening: 8 * 60, closing: 17 * 60 };
+  if (day >= 1 && day <= 5) return { opening: 8 * 60, closing: 24 * 60 - 1 };
   if (day === 6) return { opening: 9 * 60, closing: 12 * 60 };
   return null;
 }

@@ -125,3 +125,30 @@ test('denies non-admin users from editing previous-period REV reports', async ()
 
   assert.equal(response.statusCode, 403);
 });
+
+test('allows only the consultant who created a REV to request its Excel', async () => {
+  const creatorId = new mongoose.Types.ObjectId();
+  const otherConsultantId = new mongoose.Types.ObjectId();
+  const report = {
+    createdBy: creatorId,
+    revision: 3,
+  };
+
+  for (const [userId, expectedStatus] of [
+    [creatorId, 409],
+    [otherConsultantId, 403],
+  ]) {
+    const response = {
+      statusCode: 200,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; },
+    };
+    await controller.queueRevExcel({
+      body: { expectedRevision: 2 },
+      revReport: report,
+      user: { _id: userId, rol: 'consultor' },
+    }, response, (error) => { throw error; });
+
+    assert.equal(response.statusCode, expectedStatus);
+  }
+});

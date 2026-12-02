@@ -95,6 +95,34 @@ test('calendar API rejects an agency visit scheduled before Saturday opening', a
   }
 });
 
+test('calendar API allows agency visits after 17:00 on weekdays', async () => {
+  const originalCreate = CalendarEvent.create;
+  let createdEvent;
+  CalendarEvent.create = async (input) => ({
+    ...input,
+    async populate() { return this; },
+  });
+  try {
+    const res = response();
+    await createCalendarEvent({
+      user: { _id: new mongoose.Types.ObjectId() },
+      body: {
+        title: 'Visita vespertina',
+        type: 'agency_visit',
+        startAt: '2026-10-20T18:00:00-06:00',
+        endAt: '2026-10-20T19:00:00-06:00',
+        agencyId: null,
+        consultantId: null,
+      },
+    }, res, (error) => { throw error; });
+    createdEvent = res.body.data;
+    assert.equal(res.statusCode, 201);
+    assert.equal(new Date(createdEvent.startAt).toISOString(), '2026-10-21T00:00:00.000Z');
+  } finally {
+    CalendarEvent.create = originalCreate;
+  }
+});
+
 test('calendar API rejects moving an existing visit outside working hours', async () => {
   const originalFindById = CalendarEvent.findById;
   const event = {

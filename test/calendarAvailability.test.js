@@ -37,10 +37,14 @@ test('Saturday visits are only accepted from 09:00 through 12:00', () => {
   assert.match(tooLate.error, /sábados.*entre 09:00 y 12:00/i);
 });
 
-test('weekdays end by 17:00 and Sundays or federal holidays are not schedulable', () => {
-  const weekdayOverrun = validateWorkingSlot({
-    startAt: localDate(2026, 11, 3, 16),
-    endAt: localDate(2026, 11, 3, 17, 1),
+test('weekdays allow visits after 17:00 while Sundays and federal holidays remain unavailable', () => {
+  const weekdayEvening = validateWorkingSlot({
+    startAt: localDate(2026, 11, 3, 18),
+    endAt: localDate(2026, 11, 3, 19),
+  });
+  const weekdayBeforeOpening = validateWorkingSlot({
+    startAt: localDate(2026, 11, 3, 7),
+    endAt: localDate(2026, 11, 3, 8),
   });
   const sunday = validateWorkingSlot({
     startAt: localDate(2026, 11, 1, 10),
@@ -51,7 +55,8 @@ test('weekdays end by 17:00 and Sundays or federal holidays are not schedulable'
     endAt: localDate(2026, 11, 16, 11),
   });
 
-  assert.match(weekdayOverrun.error, /lunes a viernes.*entre 08:00 y 17:00/i);
+  assert.equal(weekdayEvening.error, null);
+  assert.match(weekdayBeforeOpening.error, /lunes a viernes.*a partir de las 08:00/i);
   assert.match(sunday.error, /domingos/i);
   assert.match(holiday.error, /día festivo/i);
 });

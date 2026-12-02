@@ -367,7 +367,7 @@ test('still blocks rescheduling a completed visit while its calendar event exist
   }
 });
 
-test('monthly visit scheduling is independent from its authorization status', async () => {
+test('monthly visits can be scheduled after 17:00 regardless of authorization status', async () => {
   const originals = {
     agencyFindById: Agency.findById,
     inspectionFindOneAndUpdate: AgencyMonthlyInspection.findOneAndUpdate,
@@ -415,11 +415,12 @@ test('monthly visit scheduling is independent from its authorization status', as
       params: { id: String(agencyId), period: '2026-10' },
       user: { _id: new mongoose.Types.ObjectId() },
       body: {
-        startAt: '2026-10-20T10:00:00-06:00',
-        endAt: '2026-10-20T11:00:00-06:00',
+        startAt: '2026-10-20T18:00:00-06:00',
+        endAt: '2026-10-20T19:00:00-06:00',
       },
     }, res, (error) => { throw error; });
     assert.equal(res.statusCode, 201);
+    assert.equal(createdEvent.startAt.toISOString(), '2026-10-21T00:00:00.000Z');
     assert.equal(record.visitStatus, 'scheduled');
     assert.equal(record.scheduleStatus, 'scheduled');
     assert.equal(record.authorizationStatus, 'unauthorized');

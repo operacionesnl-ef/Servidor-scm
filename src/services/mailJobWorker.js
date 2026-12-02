@@ -1,4 +1,6 @@
 const { google } = require('googleapis');
+const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
+const CalendarEvent = require('../models/CalendarEvent');
 const MailJob = require('../models/MailJob');
 const MailLog = require('../models/Maillog');
 const { decryptGoogleToken } = require('../utils/mailJobCrypto');
@@ -8,6 +10,7 @@ const { logConsoleEvent, logServerEvent } = require('../utils/serverLogger');
 const { logEvent } = require('../utils/consoleLogger');
 const { sendPushToUser } = require('./pushNotificationService');
 const { shouldPauseMailJobs } = require('./resourceMonitor');
+const { getInspectionVisitEmailKey } = require('../utils/inspectionVisitEmail');
 
 const GOOGLE_EXPORT_TYPES = {
   'application/vnd.google-apps.document': 'application/pdf',
@@ -222,6 +225,33 @@ async function recordMailLog(job) {
   return log._id;
 }
 
+async function assertInspectionVisitCurrent(job) {
+  if (!job.inspectionVisit) return;
+  const { agencyId, period, calendarEventId } = job.inspectionVisit;
+  const [record, event] = await Promise.all([
+    AgencyMonthlyInspection.findOne({
+      agencyId,
+      period,
+      visitStatus: 'scheduled',
+      calendarEventId,
+    }).select('_id').lean(),
+    CalendarEvent.findOne({
+      _id: calendarEventId,
+      agencyId,
+      type: 'agency_visit',
+    }).select('_id startAt endAt').lean(),
+  ]);
+  if (!record || !event || getInspectionVisitEmailKey({
+    agencyId,
+    period,
+    calendarEventId: event._id,
+    startAt: event.startAt,
+    endAt: event.endAt,
+  }) !== job.inspectionVisitKey) {
+    throw new Error('La fecha de la visita cambió antes del envío. No se envió el correo; programa un nuevo envío desde Inspecciones.');
+  }
+}
+
 async function finishJob(job, status, error = '', event = 'job_finished') {
   for (let index = 0; index < job.recipients.length; index += 1) {
     const recipient = job.recipients[index];
@@ -265,13 +295,19 @@ async function finishJob(job, status, error = '', event = 'job_finished') {
   job.error = error;
   job.currentName = '';
   job.completed = job.recipients.length;
-  job.expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  job.expiresAt = job.inspectionVisit
+    ? null
+    : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   try {
     job.mailLogId = await recordMailLog(job);
   } catch (logError) {
     job.logError = logError.message || 'No se pudo guardar el historial del envío.';
   }
 
+  if (job.inspectionVisit) {
+    job.expiresAt = null;
+    job.encryptedGoogleAccessToken = undefined;
+  }
   await job.save();
   try {
     await sendPushToUser(job.owner, {
@@ -334,6 +370,7 @@ async function processJob(job) {
       let sendStarted = false;
       let attachedFiles = [];
       try {
+        await assertInspectionVisitCurrent(job);
         const preparedAttachments = await buildAttachments(drive, recipient, job.globalAttachments);
         const subject = resolveText(job.subject, { month: job.month, year: job.year, agencyName: recipient.agencyName });
         const message = resolveText(job.message, { month: job.month, year: job.year, agencyName: recipient.agencyName });
@@ -504,6 +541,7 @@ module.exports = {
   buildAttachments,
   buildRawMessageWithinLimit,
   classifySendFailure,
+  assertInspectionVisitCurrent,
   readDriveFile,
   recordMailLog,
   finishJob,
