@@ -57,9 +57,10 @@ async function getAccessibleAgency(user, agencyId) {
   return agency;
 }
 
-function canEdit(user) {
+function canGenerateExcel(user, report) {
   const role = String(user?.rol || '').trim().toLowerCase();
-  return ADMIN_ROLES.has(role) || (role === 'consultor' && user?.canEditForReports === true);
+  return ADMIN_ROLES.has(role)
+    || (role === 'consultor' && String(report?.createdBy) === String(user?._id));
 }
 
 function canEditSavedReport(user, report) {
@@ -274,7 +275,7 @@ async function updateRevReport(req, res, next) {
 async function queueRevExcel(req, res, next) {
   try {
     const report = req.revReport;
-    if (!canEdit(req.user)) throw new RevRequestError(403, 'No tienes permiso para generar el Excel REV.');
+    if (!canGenerateExcel(req.user, report)) throw new RevRequestError(403, 'No tienes permiso para generar el Excel REV.');
     if (req.body.expectedRevision !== report.revision) throw new RevRequestError(409, 'El REV cambió; actualiza los datos antes de generar.');
     const agency = await Agency.findById(report.agencyId).select('reviewPeriods').lean();
     const securityPeriod = agency?.reviewPeriods?.seguridad

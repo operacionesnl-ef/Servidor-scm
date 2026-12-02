@@ -13,5 +13,6 @@ const agencyHistorySchema = new mongoose.Schema({
 }, { timestamps: true });
 
 agencyHistorySchema.index({ agencyId: 1, createdAt: -1 });
+agencyHistorySchema.index({ actorId: 1, createdAt: -1 });
 
 module.exports = mongoose.model('AgencyHistory', agencyHistorySchema);

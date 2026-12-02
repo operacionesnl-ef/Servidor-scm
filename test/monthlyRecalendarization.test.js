@@ -153,10 +153,10 @@ test('15-minute gaps are allowed, shorter gaps are moved, and consultants remain
   assert.equal(differentConsultant.status, 'preserved');
 });
 
-test('events with no possible working-day slot remain unscheduled within the target month', () => {
+test('events too long to fit in one working day remain unscheduled within the target month', () => {
   const consultantId = new mongoose.Types.ObjectId();
   const result = getAssignment([
-    assignment('2026-10-12T14:00:00.000Z', 600, consultantId),
+    assignment('2026-10-12T14:00:00.000Z', 17 * 60, consultantId),
   ]);
   assert.equal(result.status, 'unscheduled');
   assert.equal(result.scheduledStartAt, null);

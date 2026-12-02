@@ -4,8 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const mongoose = require('mongoose');
 const Agency = require('../src/models/Agency');
-const AgencyMonthlyFiles = require('../src/models/AgencyMonthlyFiles');
-const AgencyRefreshJob = require('../src/models/AgencyRefreshJob');
+const AgencyHistory = require('../src/models/AgencyHistory');
 const MailLog = require('../src/models/Maillog');
 const User = require('../src/models/User');
 const AuthSession = require('../src/models/AuthSession');
@@ -24,46 +23,20 @@ function createResponse() {
   };
 }
 
-test('dashboard summarizes mail, missing agency email, file data, and Drive verification', async () => {
+test('dashboard summarizes agency totals and mail for the selected period', async () => {
   const originalAgencyFind = Agency.find;
-  const originalMonthlyFilesFind = AgencyMonthlyFiles.find;
   const originalMailFind = MailLog.find;
-  const originalAggregate = AgencyRefreshJob.aggregate;
+  const originalUserFind = User.find;
+  const originalAgencyHistoryFind = AgencyHistory.find;
   let mailFilter;
-  let integrityPipeline;
 
   Agency.find = () => ({
     select() {
       return {
-        lean: async () => [
-          {
-            _id: 'agency-1',
-            nombre: 'Agencia Uno',
-            correo: 'uno@example.com',
-            status: 'activa',
-            archivos: { carpetaPrincipal: 'root-1' },
-          },
-          { _id: 'agency-2', nombre: 'Agencia Dos', correo: '', status: 'inactiva' },
-        ],
+        lean: async () => [{ status: 'activa' }, { status: 'inactiva' }],
       };
     },
   });
-  AgencyMonthlyFiles.find = (filter) => {
-    assert.equal(filter.period, '2026-10');
-    return {
-      select() {
-        return {
-          lean: async () => [{
-            agencyId: 'agency-1',
-            archivos: {
-              archivo1: { nombre: 'ANX.pdf', ruta: 'drive-1' },
-              archivo3: { nombre: 'REP.pdf', ruta: 'drive-3' },
-            },
-          }],
-        };
-      },
-    };
-  };
   MailLog.find = (filter) => {
     mailFilter = filter;
     return {
@@ -72,22 +45,35 @@ test('dashboard summarizes mail, missing agency email, file data, and Drive veri
           lean: async () => [{
             totalEnviados: 1,
             totalFallidos: 1,
-            recipients: [
-              { agencyId: 'agency-1', status: 'sent' },
-              { agencyId: 'agency-1', status: 'failed' },
-            ],
           }],
         };
       },
     };
   };
-  AgencyRefreshJob.aggregate = async (pipeline) => {
-    integrityPipeline = pipeline;
-    return [{
-      _id: 'agency-1',
-      checks: [{ status: 'ok' }, { status: 'warning' }],
-      createdAt: new Date('2026-10-03T00:00:00.000Z'),
-    }];
+  User.find = (filter) => {
+    assert.deepEqual(filter, { rol: 'consultor' });
+    return {
+      select() {
+        return { lean: async () => [{ _id: 'consultant-1' }] };
+      },
+    };
+  };
+  AgencyHistory.find = (filter) => {
+    assert.deepEqual(filter, { actorId: { $in: ['consultant-1'] } });
+    const query = {
+      sort() { return query; },
+      limit() { return query; },
+      populate() { return query; },
+      lean: async () => [{
+        _id: 'activity-1',
+        actorId: { nombre: 'Consultora Uno' },
+        actorName: 'Consultora Uno',
+        summary: 'Marcó una visita como realizada',
+        agencyId: { nombre: 'Agencia Norte' },
+        createdAt: new Date('2026-10-10T18:00:00.000Z'),
+      }],
+    };
+    return query;
   };
 
   try {
@@ -96,16 +82,19 @@ test('dashboard summarizes mail, missing agency email, file data, and Drive veri
 
     assert.equal(response.statusCode, 200);
     assert.equal(response.body.period.start.toISOString(), '2026-10-01T00:00:00.000Z');
-    assert.equal(response.body.agencies.missingEmail, 1);
-    assert.equal(response.body.agencies.emailedCount, 1);
-    assert.equal(response.body.agencies.emailed[0].sentCount, 1);
+    assert.equal(response.body.agencies.total, 2);
+    assert.equal(response.body.agencies.active, 1);
     assert.equal(response.body.mail.sent, 1);
     assert.equal(response.body.mail.failed, 1);
-    assert.equal(response.body.fileDataCompleteness.completeSlots, 2);
-    assert.equal(response.body.fileDataCompleteness.requiredSlots, 4);
-    assert.equal(response.body.fileDataCompleteness.percentage, 50);
-    assert.equal(response.body.integrityVerification.percentage, 50);
-    assert.equal(response.body.integrityVerification.uncheckedActiveAgencies, 0);
+    assert.equal(response.body.integrityVerification, undefined);
+    assert.equal(response.body.agencies.missingEmailList, undefined);
+    assert.deepEqual(response.body.recentConsultantActivity, [{
+      id: 'activity-1',
+      consultant: 'Consultora Uno',
+      action: 'Marcó una visita como realizada',
+      agency: 'Agencia Norte',
+      at: new Date('2026-10-10T18:00:00.000Z'),
+    }]);
     assert.deepEqual(mailFilter.$or[0], { year: 2026, month: 10 });
     assert.deepEqual(mailFilter.$or[1], {
       year: { $exists: false },
@@ -115,17 +104,11 @@ test('dashboard summarizes mail, missing agency email, file data, and Drive veri
         $lt: new Date('2026-11-01T00:00:00.000Z'),
       },
     });
-    assert.deepEqual(integrityPipeline[0].$match, {
-      jobType: 'integrity',
-      year: 2026,
-      month: 10,
-      status: { $in: ['completed', 'completed_with_issues'] },
-    });
   } finally {
     Agency.find = originalAgencyFind;
-    AgencyMonthlyFiles.find = originalMonthlyFilesFind;
     MailLog.find = originalMailFind;
-    AgencyRefreshJob.aggregate = originalAggregate;
+    User.find = originalUserFind;
+    AgencyHistory.find = originalAgencyHistoryFind;
   }
 });
 
