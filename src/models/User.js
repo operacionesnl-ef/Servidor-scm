@@ -6,6 +6,7 @@ const userSchema = new mongoose.Schema(
     nombre: { type: String, required: true, trim: true },
     correo: { type: String, required: true, unique: true, lowercase: true, trim: true },
     telefono: { type: String, required: false, unique: true, sparse: true, trim: true },
+    color: { type: String, default: '#2563eb', match: /^#[0-9a-fA-F]{6}$/ },
     rol: {
       type: String,
       enum: ['developer', 'admin', 'user', 'consultor', 'organizador'],

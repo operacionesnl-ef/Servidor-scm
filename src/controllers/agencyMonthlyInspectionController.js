@@ -5,10 +5,10 @@ const Agency = require('../models/Agency');
 const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
 const CalendarEvent = require('../models/CalendarEvent');
 const MailJob = require('../models/MailJob');
+const User = require('../models/User');
 const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
 const { notifyAgencyConsultants } = require('../services/consultantNotifications');
-const { ensureMonthlyRecalendarization } = require('../services/monthlyRecalendarization');
 const {
   formatSuggestedStartAt,
   validateCalendarSlots,
@@ -88,8 +88,13 @@ async function getVisitEmailState(record) {
     startAt: event.startAt,
     endAt: event.endAt,
   });
-  const job = await MailJob.findOne({ inspectionVisitKey: key })
-    .select('_id status results error templateKey')
+  const job = await MailJob.findOne({
+    $or: [
+      { inspectionVisitKey: key },
+      { 'recipients.inspectionVisitKey': key },
+    ],
+  })
+    .select('_id status results error templateKey templateName')
     .lean();
   return getInspectionVisitEmailState(job, record.agencyId);
 }
@@ -108,7 +113,6 @@ async function getMonthlyInspection(req, res, next) {
   if (!validAgencyId(req.params.id, res) || !validPeriod(req.params.period, res)) return;
   try {
     if (!await findAgencyOr404(req.params.id, res)) return;
-    await ensureMonthlyRecalendarization(req.params.period);
     const record = await AgencyMonthlyInspection.findOne({
       agencyId: req.params.id,
       period: req.params.period,
@@ -125,10 +129,9 @@ async function getMonthlyInspection(req, res, next) {
 async function getMonthlyInspectionOverview(req, res, next) {
   if (!validPeriod(req.params.period, res)) return;
   try {
-    await ensureMonthlyRecalendarization(req.params.period);
     const agencies = await Agency.find({
       ...(req.user?.rol === 'consultor' ? getAgencyConsultantFilter(req.user._id) : {}),
-    }).select('_id nombre').lean();
+    }).select('_id nombre consultantId').lean();
     const agencyIds = agencies.map((agency) => agency._id);
     const records = agencyIds.length
       ? await AgencyMonthlyInspection.find({ agencyId: { $in: agencyIds }, period: req.params.period })
@@ -142,15 +145,83 @@ async function getMonthlyInspectionOverview(req, res, next) {
         _id: { $in: eventIds },
         agencyId: { $in: agencyIds },
         type: 'agency_visit',
-      }).select('_id agencyId').lean()
+      }).select('_id agencyId startAt endAt').lean()
       : [];
-    const linkedEventKeys = new Set(linkedEvents.map((event) => `${event.agencyId}:${event._id}`));
+    const linkedEventByKey = new Map(linkedEvents.map((event) => [
+      `${event.agencyId}:${event._id}`,
+      event,
+    ]));
+    const consultantIds = agencies.map((agency) => agency.consultantId).filter(Boolean);
+    const consultants = consultantIds.length
+      ? await User.find({ _id: { $in: consultantIds } }).select('_id nombre').lean()
+      : [];
+    const consultantNameById = new Map(consultants.map((consultant) => [
+      String(consultant._id),
+      consultant.nombre,
+    ]));
+
+    const visits = agencies.flatMap((agency) => {
+      const record = recordByAgencyId.get(String(agency._id));
+      const event = record?.calendarEventId
+        ? linkedEventByKey.get(`${agency._id}:${record.calendarEventId}`)
+        : null;
+      if (record?.visitStatus !== 'scheduled' || !event) return [];
+      const key = getInspectionVisitEmailKey({
+        agencyId: agency._id,
+        period: req.params.period,
+        calendarEventId: event._id,
+        startAt: event.startAt,
+        endAt: event.endAt,
+      });
+      return [{ agencyId: agency._id, key }];
+    });
+    const visitKeys = visits.map((visit) => visit.key);
+    const mailJobs = visitKeys.length
+      ? await MailJob.find({
+        $or: [
+          { inspectionVisitKey: { $in: visitKeys } },
+          { 'recipients.inspectionVisitKey': { $in: visitKeys } },
+        ],
+      }).select('_id status results error templateKey templateName inspectionVisitKey inspectionVisit.agencyId recipients.agencyId recipients.inspectionVisitKey').lean()
+      : [];
+    const mailJobByVisitKey = new Map();
+    for (const job of mailJobs) {
+      if (job.inspectionVisitKey) {
+        const result = (job.results || []).find((item) => (
+          String(item.agencyId) === String(job.inspectionVisit?.agencyId)
+        ));
+        mailJobByVisitKey.set(job.inspectionVisitKey, { ...job, results: result ? [result] : [] });
+      }
+      for (const recipient of job.recipients || []) {
+        if (!recipient.inspectionVisitKey) continue;
+        const result = (job.results || []).find((item) => (
+          String(item.agencyId) === String(recipient.agencyId)
+        ));
+        mailJobByVisitKey.set(
+          recipient.inspectionVisitKey,
+          { ...job, results: result ? [result] : [] },
+        );
+      }
+    }
 
     return success(res, {
       period: req.params.period,
       agencies: agencies.map((agency) => {
         const record = recordByAgencyId.get(String(agency._id));
         const calendarEventId = record?.calendarEventId ? String(record.calendarEventId) : null;
+        const linkedEvent = calendarEventId
+          ? linkedEventByKey.get(`${agency._id}:${record.calendarEventId}`)
+          : null;
+        const visitIsScheduled = record?.visitStatus === 'scheduled' && Boolean(linkedEvent);
+        const visitEmailKey = visitIsScheduled
+          ? getInspectionVisitEmailKey({
+            agencyId: agency._id,
+            period: req.params.period,
+            calendarEventId: linkedEvent._id,
+            startAt: linkedEvent.startAt,
+            endAt: linkedEvent.endAt,
+          })
+          : null;
         return {
           agencyId: String(agency._id),
           agencyName: agency.nombre,
@@ -159,8 +230,13 @@ async function getMonthlyInspectionOverview(req, res, next) {
           scheduleStatus: record?.scheduleStatus || (record?.calendarEventId ? 'scheduled' : 'pending'),
           scheduleReason: record?.scheduleReason || '',
           calendarEventId,
-          calendarEventExists: Boolean(calendarEventId
-            && linkedEventKeys.has(`${agency._id}:${record.calendarEventId}`)),
+          calendarEventExists: Boolean(linkedEvent),
+          visitStartAt: linkedEvent?.startAt || null,
+          visitEndAt: linkedEvent?.endAt || null,
+          consultantName: consultantNameById.get(String(agency.consultantId || '')) || '',
+          visitEmail: visitIsScheduled
+            ? getInspectionVisitEmailState(mailJobByVisitKey.get(visitEmailKey), agency._id)
+            : getInspectionVisitEmailState(null, agency._id),
         };
       }),
     }, 'Monthly inspection overview fetched');

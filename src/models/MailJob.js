@@ -1,12 +1,23 @@
 const mongoose = require('mongoose');
 const { publishNotificationChange } = require('../services/notificationEvents');
 
+const recipientInspectionVisitSchema = new mongoose.Schema({
+  agencyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Agency' },
+  calendarEventId: { type: mongoose.Schema.Types.ObjectId, ref: 'CalendarEvent' },
+  period: String,
+  startAt: Date,
+  endAt: Date,
+}, { _id: false });
+
 const jobRecipientSchema = new mongoose.Schema({
   agencyId: { type: String, required: true },
   agencyName: { type: String, required: true },
   correo: { type: String, required: true, lowercase: true, trim: true },
+  consultantName: { type: String, default: '' },
   cc: { type: [String], default: [] },
   cco: { type: [String], default: [] },
+  inspectionVisit: { type: recipientInspectionVisitSchema, default: undefined },
+  inspectionVisitKey: { type: String, default: undefined },
   attachments: {
     type: [{
       code: String,
@@ -80,6 +91,7 @@ const mailJobSchema = new mongoose.Schema({
 mailJobSchema.index({ status: 1, createdAt: 1 });
 mailJobSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 mailJobSchema.index({ inspectionVisitKey: 1 }, { unique: true, sparse: true });
+mailJobSchema.index({ 'recipients.inspectionVisitKey': 1 }, { unique: true, sparse: true });
 
 mailJobSchema.post('save', publishNotificationChange);
 mailJobSchema.post('findOneAndUpdate', publishNotificationChange);

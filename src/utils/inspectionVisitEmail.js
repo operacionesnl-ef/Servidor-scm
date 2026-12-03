@@ -40,6 +40,7 @@ function getInspectionVisitEmailState(job, agencyId) {
     canResume,
     error: result?.error || job.error || '',
     templateKey: job.templateKey || '',
+    templateName: job.templateName || '',
   };
 }
 

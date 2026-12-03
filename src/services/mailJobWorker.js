@@ -104,6 +104,65 @@ function resolveText(text, { month, year, agencyName }) {
     .replace(/\{\{SUCURSAL\}\}/g, agencyName);
 }
 
+function formatVisitDate(date) {
+  return new Intl.DateTimeFormat('es-MX', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'America/Monterrey',
+  }).format(date);
+}
+
+function formatVisitTime(date) {
+  return new Intl.DateTimeFormat('es-MX', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'America/Monterrey',
+  }).format(date);
+}
+
+function formatVisitDuration(start, end) {
+  const minutes = Math.round((end.getTime() - start.getTime()) / 60_000);
+  if (!Number.isFinite(minutes) || minutes < 0) return '';
+  if (minutes < 60) return `${minutes} ${minutes === 1 ? 'minuto' : 'minutos'}`;
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  const hourLabel = `${hours} ${hours === 1 ? 'hora' : 'horas'}`;
+  return remainingMinutes ? `${hourLabel} ${remainingMinutes} minutos` : hourLabel;
+}
+
+function resolveRecipientText(text, job, recipient) {
+  let resolved = resolveText(text, {
+    month: job.month,
+    year: job.year,
+    agencyName: recipient.agencyName,
+  });
+  const visit = getRecipientInspectionVisit(job, recipient);
+  if (!visit) return resolved;
+  const start = new Date(visit.startAt);
+  const end = new Date(visit.endAt);
+  const values = {
+    CONSULTOR_PRINCIPAL: recipient.consultantName || 'Consultor asignado',
+    FECHA_RECORRIDO: formatVisitDate(start),
+    HORA_INICIO: formatVisitTime(start),
+    DURACION: formatVisitDuration(start, end),
+  };
+  return resolved.replace(
+    /\{\{(CONSULTOR_PRINCIPAL|FECHA_RECORRIDO|HORA_INICIO|DURACION)\}\}/g,
+    (_, variable) => values[variable],
+  );
+}
+
+function getRecipientInspectionVisit(job, recipient) {
+  if (recipient?.inspectionVisitKey) return recipient.inspectionVisit || {};
+  if (
+    job.inspectionVisitKey
+    && job.inspectionVisit
+    && (!recipient || String(job.inspectionVisit.agencyId) === String(recipient.agencyId))
+  ) return job.inspectionVisit;
+  return null;
+}
+
 async function readDriveFile(drive, file, maxBytes = MAX_DIRECT_ATTACHMENT_BYTES) {
   const { data: metadata } = await drive.files.get({
     fileId: file.driveId,
@@ -225,9 +284,15 @@ async function recordMailLog(job) {
   return log._id;
 }
 
-async function assertInspectionVisitCurrent(job) {
-  if (!job.inspectionVisit) return;
-  const { agencyId, period, calendarEventId } = job.inspectionVisit;
+async function assertInspectionVisitCurrent(job, recipient) {
+  const visit = getRecipientInspectionVisit(job, recipient);
+  if (!visit) return;
+  const agencyId = visit.agencyId || recipient?.agencyId;
+  const { period, calendarEventId } = visit;
+  if (!agencyId) {
+    throw new Error('No se pudo identificar la agencia asociada al correo de la visita.');
+  }
+  const inspectionVisitKey = recipient?.inspectionVisitKey || job.inspectionVisitKey;
   const [record, event] = await Promise.all([
     AgencyMonthlyInspection.findOne({
       agencyId,
@@ -247,7 +312,7 @@ async function assertInspectionVisitCurrent(job) {
     calendarEventId: event._id,
     startAt: event.startAt,
     endAt: event.endAt,
-  }) !== job.inspectionVisitKey) {
+  }) !== inspectionVisitKey) {
     throw new Error('La fecha de la visita cambió antes del envío. No se envió el correo; programa un nuevo envío desde Inspecciones.');
   }
 }
@@ -295,7 +360,9 @@ async function finishJob(job, status, error = '', event = 'job_finished') {
   job.error = error;
   job.currentName = '';
   job.completed = job.recipients.length;
-  job.expiresAt = job.inspectionVisit
+  const includesInspectionVisits = Boolean(job.inspectionVisitKey)
+    || job.recipients.some((recipient) => Boolean(recipient.inspectionVisitKey));
+  job.expiresAt = includesInspectionVisits
     ? null
     : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   try {
@@ -304,7 +371,7 @@ async function finishJob(job, status, error = '', event = 'job_finished') {
     job.logError = logError.message || 'No se pudo guardar el historial del envío.';
   }
 
-  if (job.inspectionVisit) {
+  if (includesInspectionVisits) {
     job.expiresAt = null;
     job.encryptedGoogleAccessToken = undefined;
   }
@@ -370,10 +437,10 @@ async function processJob(job) {
       let sendStarted = false;
       let attachedFiles = [];
       try {
-        await assertInspectionVisitCurrent(job);
+        await assertInspectionVisitCurrent(job, recipient);
         const preparedAttachments = await buildAttachments(drive, recipient, job.globalAttachments);
-        const subject = resolveText(job.subject, { month: job.month, year: job.year, agencyName: recipient.agencyName });
-        const message = resolveText(job.message, { month: job.month, year: job.year, agencyName: recipient.agencyName });
+        const subject = resolveRecipientText(job.subject, job, recipient);
+        const message = resolveRecipientText(job.message, job, recipient);
         const { raw, preparedAttachments: finalPreparedAttachments } = await buildRawMessageWithinLimit(drive, {
           to: recipient.correo,
           cc: recipient.cc,
@@ -436,20 +503,16 @@ async function processJob(job) {
         total: job.total,
         ...(result.error ? { error: result.error.slice(0, 300) } : {}),
       });
-      if (result.status === 'failed' || result.status === 'unknown') {
-        await finishJob(job, 'failed', result.error);
-        return;
-      }
     }
 
-    const unresolvedDelivery = job.results.some((result) => (
-      result.status === 'unknown' || (result.status === 'failed' && !result.retryable)
+    const hasDeliveryIssues = job.results.some((result) => (
+      result.status === 'unknown' || result.status === 'failed'
     ));
     await finishJob(
       job,
-      unresolvedDelivery ? 'failed' : 'completed',
-      unresolvedDelivery
-        ? 'El proceso continuó sin reenviar correos cuyo resultado no se pudo confirmar. Revisa esos mensajes en Elementos enviados.'
+      hasDeliveryIssues ? 'failed' : 'completed',
+      hasDeliveryIssues
+        ? 'Uno o más correos tuvieron incidencias. Revisa el resultado de cada agencia en el historial antes de reintentar.'
         : '',
     );
   } catch (error) {
@@ -542,6 +605,7 @@ module.exports = {
   buildRawMessageWithinLimit,
   classifySendFailure,
   assertInspectionVisitCurrent,
+  resolveRecipientText,
   readDriveFile,
   recordMailLog,
   finishJob,

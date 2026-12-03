@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const { success } = require('../utils/response');
 
-const ALLOWED_FIELDS = new Set(['nombre', 'correo', 'telefono', 'rol', 'status']);
+const ALLOWED_FIELDS = new Set(['nombre', 'correo', 'telefono', 'color', 'rol', 'status']);
 const ALLOWED_ROLES = new Set(['developer', 'admin', 'user', 'consultor', 'organizador']);
 const ALLOWED_STATUSES = new Set(['activo', 'inactivo', 'suspendido']);
 
@@ -64,6 +64,13 @@ const validateUserInput = (body, partial) => {
     if (!ALLOWED_STATUSES.has(body.status)) errors.status = `Must be one of: ${[...ALLOWED_STATUSES].join(', ')}`;
     else value.status = body.status;
   }
+  if (body.color !== undefined) {
+    if (typeof body.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(body.color)) {
+      errors.color = 'Must be a valid six-digit hex color';
+    } else {
+      value.color = body.color.toLowerCase();
+    }
+  }
 
   return { errors, value };
 };
@@ -73,6 +80,7 @@ const publicUser = (user) => ({
   nombre: user.nombre,
   correo: user.correo,
   telefono: user.telefono,
+  color: user.color,
   rol: user.rol,
   status: user.status,
   autenticacion: {
@@ -118,7 +126,7 @@ const isLastActiveDeveloper = async (user, nextRole, nextStatus) => {
 const getUsers = async (req, res, next) => {
   try {
     const users = await User.find()
-      .select('nombre correo telefono rol status autenticacion.proveedor autenticacion.ultimoAcceso createdAt updatedAt')
+      .select('nombre correo telefono color rol status autenticacion.proveedor autenticacion.ultimoAcceso createdAt updatedAt')
       .sort({ nombre: 1 });
     return success(res, users, 'Users fetched');
   } catch (err) {
