@@ -152,6 +152,45 @@ test('user updates can clear an existing phone number', async () => {
   }
 });
 
+test('user updates persist a validated consultant color', async () => {
+  const originalFindById = User.findById;
+  const userId = '507f1f77bcf86cd799439011';
+  const user = {
+    _id: userId,
+    nombre: 'Ana',
+    correo: 'ana@example.com',
+    rol: 'consultor',
+    status: 'activo',
+    autenticacion: { proveedor: 'local' },
+    async save() {},
+  };
+  User.findById = async () => user;
+
+  try {
+    const response = createResponse();
+    await updateUser({
+      params: { id: userId },
+      body: { color: '#ABCDEF' },
+      user: { _id: '507f1f77bcf86cd799439012' },
+    }, response, (error) => { throw error; });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(user.color, '#abcdef');
+    assert.equal(response.body.data.color, '#abcdef');
+
+    const invalidResponse = createResponse();
+    await updateUser({
+      params: { id: userId },
+      body: { color: 'red' },
+      user: { _id: '507f1f77bcf86cd799439012' },
+    }, invalidResponse, (error) => { throw error; });
+    assert.equal(invalidResponse.statusCode, 400);
+    assert.ok(invalidResponse.body.errors.color);
+  } finally {
+    User.findById = originalFindById;
+  }
+});
+
 test('duplicate phone numbers return a phone-specific conflict', async () => {
   const originalCreate = User.create;
   User.create = async () => {

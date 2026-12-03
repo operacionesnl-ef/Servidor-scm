@@ -9,8 +9,7 @@ const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
 const { notifyConsultant } = require('../services/consultantNotifications');
 const {
-  ensureMonthlyRecalendarization,
-  getPeriodForRange,
+  generateMonthlyRecalendarization,
 } = require('../services/monthlyRecalendarization');
 const {
   formatSuggestedStartAt,
@@ -36,11 +35,11 @@ const POPULATES = [
     path: 'agencyId',
     select: 'nombre consultantId auxiliaryConsultantId',
     populate: [
-      { path: 'consultantId', select: 'nombre correo rol' },
-      { path: 'auxiliaryConsultantId', select: 'nombre correo rol' },
+      { path: 'consultantId', select: 'nombre correo rol color' },
+      { path: 'auxiliaryConsultantId', select: 'nombre correo rol color' },
     ],
   },
-  { path: 'consultantId', select: 'nombre correo rol' },
+  { path: 'consultantId', select: 'nombre correo rol color' },
 ];
 const isAdmin = (user) => ['admin', 'developer'].includes(user.rol);
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -163,6 +162,7 @@ function serializeEvent(event) {
       name: consultant.nombre,
       email: consultant.correo,
       role: consultant.rol,
+      color: consultant.color,
     } : null,
     consultantIds,
     notes: event.notes || '',
@@ -433,7 +433,6 @@ async function getCalendarEvents(req, res, next) {
   }
 
   try {
-    await ensureMonthlyRecalendarization(getPeriodForRange(rangeStart, rangeEnd));
     const events = await CalendarEvent.find(filter)
       .populate(POPULATES)
       .sort({ startAt: 1 })
@@ -458,7 +457,7 @@ async function getCalendarConsultants(req, res, next) {
         rol: 'consultor',
         status: 'activo',
       })
-        .select('nombre correo rol')
+        .select('nombre correo rol color')
         .sort({ nombre: 1 })
         .lean();
       return success(res, {
@@ -467,11 +466,12 @@ async function getCalendarConsultants(req, res, next) {
           name: user.nombre,
           email: user.correo,
           role: user.rol,
+          color: user.color,
         })),
       }, 'Calendar consultants fetched');
     }
     const consultants = await User.find({ rol: { $in: ['consultor', 'user'] }, status: 'activo' })
-      .select('nombre correo rol')
+      .select('nombre correo rol color')
       .sort({ nombre: 1 })
       .lean();
     return success(res, {
@@ -480,8 +480,22 @@ async function getCalendarConsultants(req, res, next) {
         name: user.nombre,
         email: user.correo,
         role: user.rol,
+        color: user.color,
       })),
     }, 'Calendar consultants fetched');
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function generateMonthlyRoutes(req, res, next) {
+  const { period } = req.params;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period || '')) {
+    return validationFailure(res, { period: 'Must use YYYY-MM format' });
+  }
+  try {
+    const result = await generateMonthlyRecalendarization(period);
+    return success(res, result, 'Monthly routes generated');
   } catch (error) {
     return next(error);
   }
@@ -812,6 +826,7 @@ module.exports = {
   createCalendarEvent,
   createCalendarEventSeries,
   deleteCalendarEvent,
+  generateMonthlyRoutes,
   getCalendarConsultants,
   getCalendarEvents,
   serializeEvent,

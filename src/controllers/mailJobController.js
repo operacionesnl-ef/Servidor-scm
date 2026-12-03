@@ -7,6 +7,7 @@ const CalendarEvent = require('../models/CalendarEvent');
 const MailJob = require('../models/MailJob');
 const MailLog = require('../models/Maillog');
 const Template = require('../models/Template');
+const User = require('../models/User');
 const { encryptGoogleToken } = require('../utils/mailJobCrypto');
 const {
   getResumableRecipientIndexes,
@@ -80,8 +81,11 @@ function serializeJob(job) {
 async function createMailJob(req, res, next) {
   try {
     const {
-      agencyIds, templateKey, subject, message, year, month, googleAccessToken, inspectionVisit,
+      agencyIds, templateKey, subject, message, year, month, googleAccessToken,
+      inspectionVisit, inspectionVisits,
     } = req.body || {};
+    const hasInspectionVisits = Object.hasOwn(req.body || {}, 'inspectionVisits');
+    const hasSingleInspectionVisit = inspectionVisit !== undefined;
     if (
       !Array.isArray(agencyIds) || agencyIds.length === 0 || agencyIds.length > 500 ||
       !agencyIds.every((id) => mongoose.isValidObjectId(id)) ||
@@ -95,20 +99,33 @@ async function createMailJob(req, res, next) {
       return res.status(400).json({ message: 'Selecciona destinatarios, plantilla, período y autorización válidos.' });
     }
 
-    if (inspectionVisit !== undefined && (
-      !inspectionVisit
-      || typeof inspectionVisit !== 'object'
-      || Array.isArray(inspectionVisit)
-      || Object.keys(inspectionVisit).some((field) => !['calendarEventId', 'startAt', 'endAt'].includes(field))
-      || !mongoose.isValidObjectId(inspectionVisit.calendarEventId)
-      || typeof inspectionVisit.startAt !== 'string'
-      || typeof inspectionVisit.endAt !== 'string'
-      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(inspectionVisit.startAt)
-      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(inspectionVisit.endAt)
-      || !Number.isFinite(new Date(inspectionVisit.startAt).getTime())
-      || !Number.isFinite(new Date(inspectionVisit.endAt).getTime())
-      || new Date(inspectionVisit.endAt) <= new Date(inspectionVisit.startAt)
-    )) {
+    const validVisit = (value, requireAgencyId) => (
+      value
+      && typeof value === 'object'
+      && !Array.isArray(value)
+      && Object.keys(value).every((field) => (
+        ['agencyId', 'calendarEventId', 'startAt', 'endAt'].includes(field)
+      ))
+      && (!requireAgencyId || mongoose.isValidObjectId(value.agencyId))
+      && (!value.agencyId || mongoose.isValidObjectId(value.agencyId))
+      && mongoose.isValidObjectId(value.calendarEventId)
+      && typeof value.startAt === 'string'
+      && typeof value.endAt === 'string'
+      && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.startAt)
+      && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.endAt)
+      && Number.isFinite(new Date(value.startAt).getTime())
+      && Number.isFinite(new Date(value.endAt).getTime())
+      && new Date(value.endAt) > new Date(value.startAt)
+    );
+    if (
+      (hasInspectionVisits && hasSingleInspectionVisit)
+      || (hasInspectionVisits && (
+        !Array.isArray(inspectionVisits)
+        || inspectionVisits.length === 0
+        || !inspectionVisits.every((visit) => validVisit(visit, true))
+      ))
+      || (hasSingleInspectionVisit && !validVisit(inspectionVisit, false))
+    ) {
       return res.status(400).json({ message: 'Los datos de la visita para el correo no son válidos.' });
     }
 
@@ -116,49 +133,85 @@ async function createMailJob(req, res, next) {
     const period = `${Number(year)}-${String(Number(month)).padStart(2, '0')}`;
     let visitEmailContext;
     let visitEmailKey;
-    if (inspectionVisit !== undefined) {
+    let visitContextByAgency = new Map();
+    if (hasInspectionVisits || hasSingleInspectionVisit) {
       if (!['admin', 'developer'].includes(req.user?.rol)) {
         return res.status(403).json({ message: 'Solo administración puede enviar correos de visitas.' });
       }
-      if (selectedIds.length !== 1) {
-        return res.status(400).json({ message: 'Un correo de visita debe tener una sola agencia destinataria.' });
+      const requestedVisits = hasInspectionVisits
+        ? inspectionVisits
+        : [{ ...inspectionVisit, agencyId: selectedIds[0] }];
+      if (
+        requestedVisits.length !== selectedIds.length
+        || new Set(requestedVisits.map((visit) => String(visit.agencyId))).size !== requestedVisits.length
+        || requestedVisits.some((visit) => !selectedIds.includes(String(visit.agencyId)))
+      ) {
+        return res.status(400).json({
+          message: 'Cada agencia seleccionada debe tener exactamente una visita programada para el período.',
+        });
       }
 
-      const startAt = new Date(inspectionVisit.startAt);
-      const endAt = new Date(inspectionVisit.endAt);
-      const [record, event] = await Promise.all([
-        AgencyMonthlyInspection.findOne({
-          agencyId: selectedIds[0],
+      const requestedByAgency = new Map(requestedVisits.map((visit) => [
+        String(visit.agencyId),
+        visit,
+      ]));
+      const calendarEventIds = requestedVisits.map((visit) => visit.calendarEventId);
+      const [records, events] = await Promise.all([
+        AgencyMonthlyInspection.find({
+          agencyId: { $in: selectedIds },
           period,
           visitStatus: 'scheduled',
-          calendarEventId: inspectionVisit.calendarEventId,
-        }).select('_id').lean(),
-        CalendarEvent.findOne({
-          _id: inspectionVisit.calendarEventId,
-          agencyId: selectedIds[0],
+          calendarEventId: { $in: calendarEventIds },
+        }).select('agencyId calendarEventId').lean(),
+        CalendarEvent.find({
+          _id: { $in: calendarEventIds },
+          agencyId: { $in: selectedIds },
           type: 'agency_visit',
-          startAt,
-          endAt,
-        }).select('_id startAt endAt').lean(),
+        }).select('_id agencyId startAt endAt').lean(),
       ]);
-      if (!record || !event) {
-        return res.status(409).json({
-          message: 'La fecha de la visita cambió o ya no está programada. Actualiza Inspecciones e inténtalo de nuevo.',
+      const recordByAgency = new Map(records.map((record) => [String(record.agencyId), record]));
+      const eventById = new Map(events.map((event) => [String(event._id), event]));
+      for (const [agencyId, requested] of requestedByAgency) {
+        const record = recordByAgency.get(agencyId);
+        const event = eventById.get(String(requested.calendarEventId));
+        if (
+          !record
+          || String(record.calendarEventId) !== String(requested.calendarEventId)
+          || !event
+          || String(event.agencyId) !== agencyId
+          || new Date(event.startAt).getTime() !== new Date(requested.startAt).getTime()
+          || new Date(event.endAt).getTime() !== new Date(requested.endAt).getTime()
+        ) {
+          return res.status(409).json({
+            message: `La fecha de visita de una agencia cambió o ya no está programada. Actualiza Inspecciones e inténtalo de nuevo.`,
+          });
+        }
+
+        const context = {
+          agencyId,
+          period,
+          calendarEventId: event._id,
+          startAt: event.startAt,
+          endAt: event.endAt,
+        };
+        visitContextByAgency.set(agencyId, {
+          ...context,
+          key: getInspectionVisitEmailKey(context),
         });
       }
 
-      visitEmailContext = {
-        agencyId: selectedIds[0],
-        period,
-        calendarEventId: event._id,
-        startAt: event.startAt,
-        endAt: event.endAt,
-      };
-      visitEmailKey = getInspectionVisitEmailKey(visitEmailContext);
-      if (await MailJob.exists({ inspectionVisitKey: visitEmailKey })) {
+      const visitKeys = [...visitContextByAgency.values()].map((visit) => visit.key);
+      const existingVisitJob = await MailJob.exists({ inspectionVisitKey: { $in: visitKeys } })
+        || await MailJob.exists({ 'recipients.inspectionVisitKey': { $in: visitKeys } });
+      if (existingVisitJob) {
         return res.status(409).json({
-          message: 'Ya existe un envío para esta fecha de visita. Revisa el estado antes de intentar nuevamente.',
+          message: 'Ya existe un envío para esta fecha de visita en una o más agencias. Revisa el estado antes de intentar nuevamente.',
         });
+      }
+      if (visitContextByAgency.size === 1) {
+        const { key, ...context } = [...visitContextByAgency.values()][0];
+        visitEmailContext = context;
+        visitEmailKey = key;
       }
     }
 
@@ -195,6 +248,16 @@ async function createMailJob(req, res, next) {
     if (agenciesById.size !== selectedIds.length) {
       return res.status(400).json({ message: 'Una o más agencias seleccionadas ya no existen. Actualiza la lista e inténtalo de nuevo.' });
     }
+    const consultantIds = [...new Set([...agenciesById.values()]
+      .map((agency) => String(agency.consultantId || ''))
+      .filter(Boolean))];
+    const consultants = consultantIds.length
+      ? await User.find({ _id: { $in: consultantIds } }).select('_id nombre').lean()
+      : [];
+    const consultantNameById = new Map(consultants.map((consultant) => [
+      String(consultant._id),
+      consultant.nombre,
+    ]));
 
     const monthlyRecords = await AgencyMonthlyFiles.find({
       agencyId: { $in: selectedIds },
@@ -230,6 +293,17 @@ async function createMailJob(req, res, next) {
         agencyId: String(agency._id),
         agencyName: agency.nombre,
         correo: primaryEmail,
+        consultantName: consultantNameById.get(String(agency.consultantId || '')) || '',
+        ...(visitContextByAgency.has(String(agency._id)) ? {
+          inspectionVisit: {
+            agencyId: visitContextByAgency.get(String(agency._id)).agencyId,
+            calendarEventId: visitContextByAgency.get(String(agency._id)).calendarEventId,
+            period: visitContextByAgency.get(String(agency._id)).period,
+            startAt: visitContextByAgency.get(String(agency._id)).startAt,
+            endAt: visitContextByAgency.get(String(agency._id)).endAt,
+          },
+          inspectionVisitKey: visitContextByAgency.get(String(agency._id)).key,
+        } : {}),
         cc,
         cco,
         attachments: resolveAgencyAttachments(agency, template, Number(year), Number(month)),
@@ -252,10 +326,8 @@ async function createMailJob(req, res, next) {
       month: Number(month),
       subject: subject.trim(),
       message,
-      ...(visitEmailContext ? {
-        inspectionVisit: visitEmailContext,
-        inspectionVisitKey: visitEmailKey,
-      } : {}),
+      ...(visitEmailContext ? { inspectionVisit: visitEmailContext } : {}),
+      ...(visitEmailContext && visitEmailKey ? { inspectionVisitKey: visitEmailKey } : {}),
       globalAttachments: template.archivosGlobales.map(({ driveId, nombre }) => ({ driveId, nombre })),
       recipients,
       total: recipients.length,

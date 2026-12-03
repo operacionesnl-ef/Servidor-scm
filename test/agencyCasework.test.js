@@ -7,6 +7,7 @@ const Agency = require('../src/models/Agency');
 const AgencyMonthlyInspection = require('../src/models/AgencyMonthlyInspection');
 const AgencyMonthlyFiles = require('../src/models/AgencyMonthlyFiles');
 const AgencyNote = require('../src/models/AgencyNote');
+const MailJob = require('../src/models/MailJob');
 const AgencyPersonalization = require('../src/models/AgencyPersonalization');
 const CalendarEvent = require('../src/models/CalendarEvent');
 const SentEmail = require('../src/models/SentEmail');
@@ -597,6 +598,7 @@ test('monthly inspection overview flags missing calendar links and pending confi
     agencyFind: Agency.find,
     inspectionFind: AgencyMonthlyInspection.find,
     calendarFind: CalendarEvent.find,
+    mailJobFind: MailJob.find,
   };
   const scheduledAgencyId = new mongoose.Types.ObjectId();
   const missingEventAgencyId = new mongoose.Types.ObjectId();
@@ -648,6 +650,12 @@ test('monthly inspection overview flags missing calendar links and pending confi
       { _id: completedEventId, agencyId: completedAgencyId },
     ].filter((event) => query._id.$in.some((id) => id.equals(event._id))),
   });
+  MailJob.find = () => ({
+    select() {
+      return this;
+    },
+    lean: async () => [],
+  });
 
   try {
     const res = response();
@@ -668,6 +676,7 @@ test('monthly inspection overview flags missing calendar links and pending confi
     Agency.find = originals.agencyFind;
     AgencyMonthlyInspection.find = originals.inspectionFind;
     CalendarEvent.find = originals.calendarFind;
+    MailJob.find = originals.mailJobFind;
   }
 });
 

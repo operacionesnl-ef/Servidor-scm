@@ -9,7 +9,9 @@ const Agency = require('../src/models/Agency');
 const {
   createCalendarEvent,
   createCalendarEventSeries,
+  generateMonthlyRoutes,
   getCalendarEvents,
+  serializeEvent,
   updateCalendarEvent,
   validateEventSeriesInput,
   validateEventInput,
@@ -65,6 +67,28 @@ test('calendar input validation accepts the API contract and rejects malformed r
     endAt: '2026-10-14T10:00:00Z',
   }, false);
   assert.ok(invalid.errors.startAt);
+});
+
+test('calendar event serialization includes its consultant color', () => {
+  const consultantId = new mongoose.Types.ObjectId();
+  const serialized = serializeEvent({
+    _id: new mongoose.Types.ObjectId(),
+    title: 'Visita',
+    type: 'agency_visit',
+    startAt: new Date('2026-10-14T16:00:00.000Z'),
+    endAt: new Date('2026-10-14T17:00:00.000Z'),
+    consultantId: { _id: consultantId, nombre: 'Consultor', correo: 'c@example.com', rol: 'consultor', color: '#abcdef' },
+    createdBy: new mongoose.Types.ObjectId(),
+    updatedBy: new mongoose.Types.ObjectId(),
+  });
+  assert.equal(serialized.consultant.color, '#abcdef');
+});
+
+test('monthly route generation validates its period format', async () => {
+  const res = response();
+  await generateMonthlyRoutes({ params: { period: '2026-13' } }, res, (error) => { throw error; });
+  assert.equal(res.statusCode, 400);
+  assert.ok(res.body.errors.period);
 });
 
 test('calendar API rejects an agency visit scheduled before Saturday opening', async () => {

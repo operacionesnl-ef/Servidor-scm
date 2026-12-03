@@ -7,6 +7,7 @@ const {
   createCalendarEvent,
   createCalendarEventSeries,
   deleteCalendarEvent,
+  generateMonthlyRoutes,
   getCalendarConsultants,
   getCalendarEvents,
   updateCalendarEvent,
@@ -17,6 +18,7 @@ const router = express.Router();
 router.use(requireAuth);
 router.get('/consultants', getCalendarConsultants);
 router.get('/events', getCalendarEvents);
+router.post('/recalendarize/:period', requireAdminOrDeveloper, generateMonthlyRoutes);
 router.post('/events/series', requireAdminOrDeveloper, createCalendarEventSeries);
 router.post('/events', requireAdminOrDeveloper, createCalendarEvent);
 router.patch('/events/:id', requireAdminOrDeveloper, updateCalendarEvent);
