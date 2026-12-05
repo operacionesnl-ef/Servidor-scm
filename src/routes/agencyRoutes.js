@@ -6,6 +6,7 @@ const requireAuth = require('../middlewares/requireAuth');
 const requireAdminOrDeveloper = require('../middlewares/requireAdminOrDeveloper');
 const {
   getAgencyMonthlyFiles,
+  getAgencyMonthlyFilesHistory,
   saveAgencyMonthlyFiles,
 } = require('../controllers/agencyMonthlyFilesController');
 const {
@@ -116,6 +117,7 @@ router.get('/:id/history', getAgencyHistory);
 router.post('/:id/notes', appendAgencyNote);
 router.delete('/:id/notes/:noteId', requireAdminOrDeveloper, deleteAgencyNote);
 router.get('/:id/monthly-records/:period', getMonthlyInspection);
+router.get('/:id/monthly-files/history', getAgencyMonthlyFilesHistory);
 router.get('/:id/monthly-files/:period', getAgencyMonthlyFiles);
 router.put('/:id/monthly-files/:period', requireAdminOrDeveloper, saveAgencyMonthlyFiles);
 router.get('/monthly-records/:period/overview', getMonthlyInspectionOverview);
