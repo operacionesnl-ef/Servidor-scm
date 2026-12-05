@@ -9,6 +9,7 @@ const AgencyMonthlyFiles = require('../src/models/AgencyMonthlyFiles');
 const ForReport = require('../src/formatosGeneradores/for/models/ForReport');
 const {
   getAgencyMonthlyFiles,
+  getAgencyMonthlyFilesHistory,
   preserveSystemGeneratedFiles,
   saveAgencyMonthlyFiles,
   validateMonthlyFiles,
@@ -282,6 +283,67 @@ test('reads a missing monthly record without creating a database row', async () 
   }
 });
 
+test('reads historical system file references in one descending range query', async () => {
+  const originalFindById = Agency.findById;
+  const originalFind = AgencyMonthlyFiles.find;
+  const agencyId = new mongoose.Types.ObjectId();
+  const records = [{
+    period: '2026-11',
+    archivos: {
+      archivo2: {
+        systemReportId: 'FOR-12345678-1234-1234-1234-123456789012',
+        generatedExcelStatus: 'ready',
+      },
+    },
+  }];
+  let filter;
+  let selectedFields;
+  let sortOrder;
+  Agency.findById = () => ({
+    select() { return this; },
+    lean: async () => ({ archivos: { carpetaPrincipal: 'root-1' } }),
+  });
+  AgencyMonthlyFiles.find = (query) => {
+    filter = query;
+    return {
+      select(fields) { selectedFields = fields; return this; },
+      sort(order) { sortOrder = order; return this; },
+      lean: async () => records,
+    };
+  };
+  const res = {
+    statusCode: 200,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+
+  try {
+    await getAgencyMonthlyFilesHistory({
+      params: { id: agencyId.toString() },
+      query: { before: '2026-12' },
+    }, res, (error) => { throw error; });
+
+    assert.deepEqual(filter, {
+      agencyId: agencyId.toString(),
+      period: { $gte: '2020-01', $lt: '2026-12' },
+      $or: ['archivo1', 'archivo2', 'archivo3', 'archivo4'].map((key) => ({
+        [`archivos.${key}.systemReportId`]: { $exists: true, $ne: '' },
+      })),
+    });
+    assert.equal(selectedFields, 'period archivos');
+    assert.deepEqual(sortOrder, { period: -1 });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.data.records.length, 1);
+    assert.equal(
+      res.body.data.records[0].archivos.archivo2.currentGeneratedExcelTemplateVersion,
+      TEMPLATE_VERSION,
+    );
+  } finally {
+    Agency.findById = originalFindById;
+    AgencyMonthlyFiles.find = originalFind;
+  }
+});
+
 test('exposes the active Excel template version for existing system files', async () => {
   const originalFindById = Agency.findById;
   const originalFindOne = AgencyMonthlyFiles.findOne;
@@ -406,6 +468,7 @@ test('registers period-specific monthly file read and protected write routes', (
   });
   assert.equal(methodsByPath.get('/:id/monthly-files/:period').get, true);
   assert.equal(methodsByPath.get('/:id/monthly-files/:period').put, true);
+  assert.equal(methodsByPath.get('/:id/monthly-files/history').get, true);
   const writeRoute = agencyRoutes.stack.find((layer) => (
     layer.route?.path === '/:id/monthly-files/:period' && layer.route.methods.put
   ));

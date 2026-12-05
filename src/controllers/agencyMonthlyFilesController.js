@@ -277,6 +277,33 @@ async function getAgencyMonthlyFiles(req, res, next) {
   }
 }
 
+async function getAgencyMonthlyFilesHistory(req, res, next) {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ success: false, message: 'Agency not found' });
+  }
+  const beforePeriod = req.query.before;
+  const periodMatch = PERIOD_PATTERN.exec(beforePeriod || '');
+  if (!periodMatch || Number(periodMatch[1]) < 2020 || Number(periodMatch[1]) > 2040) {
+    return validationFailure(res, { before: 'Must be a period between 2020-01 and 2040-12' });
+  }
+  try {
+    const agency = await Agency.findById(req.params.id).select('archivos').lean();
+    if (!agency) return res.status(404).json({ success: false, message: 'Agency not found' });
+    const records = await AgencyMonthlyFiles.find({
+      agencyId: req.params.id,
+      period: { $gte: '2020-01', $lt: beforePeriod },
+      $or: ['archivo1', 'archivo2', 'archivo3', 'archivo4'].map((key) => ({
+        [`archivos.${key}.systemReportId`]: { $exists: true, $ne: '' },
+      })),
+    }).select('period archivos').sort({ period: -1 }).lean();
+    return success(res, {
+      records: records.map((record) => serializeMonthlyRecord(record, agency)),
+    }, 'Monthly file history fetched');
+  } catch (error) {
+    return next(error);
+  }
+}
+
 async function saveAgencyMonthlyFiles(req, res, next) {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(404).json({ success: false, message: 'Agency not found' });
@@ -338,6 +365,7 @@ async function saveAgencyMonthlyFiles(req, res, next) {
 
 module.exports = {
   getAgencyMonthlyFiles,
+  getAgencyMonthlyFilesHistory,
   saveAgencyMonthlyFiles,
   validateMonthlyFiles,
   serializeMonthlyRecord,
