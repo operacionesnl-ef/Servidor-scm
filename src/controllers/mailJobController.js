@@ -14,7 +14,7 @@ const {
   kickMailJobWorker,
 } = require('../services/mailJobWorker');
 const { logServerEvent } = require('../utils/serverLogger');
-const { mergeEmailLists } = require('../utils/emailList');
+const { mergeEmailLists, normalizeEmailList } = require('../utils/emailList');
 const { getFilePeriod } = require('../utils/agencyFileRefreshUtils');
 const { getInspectionVisitEmailKey } = require('../utils/inspectionVisitEmail');
 
@@ -56,6 +56,52 @@ function resolveAgencyAttachments(agency, template, year, month) {
   }
 
   return attachments;
+}
+
+function resolveAgencyMailRecipients(agency, template, inspectionMode) {
+  const errors = {};
+  if (inspectionMode) {
+    const emails = normalizeEmailList(agency.correoInspeccion, 'correoInspeccion', errors);
+    if (!emails.length && !Object.keys(errors).length) {
+      errors.correoInspeccion = 'At least one inspection email address is required';
+    }
+    return { correo: emails.join(', '), cc: [], cco: [], errors };
+  }
+
+  const correo = String(agency.correo || '').trim().toLowerCase();
+  if (!EMAIL_PATTERN.test(correo)) errors.correo = 'Must be a valid email address';
+  const cc = mergeEmailLists([template.cc, agency.cc], 'cc', errors)
+    .filter((email) => email !== correo);
+  const cco = mergeEmailLists([template.cco, agency.cco], 'cco', errors)
+    .filter((email) => email !== correo && !cc.includes(email));
+  return { correo, cc, cco, errors };
+}
+
+function getInspectionRecipientUpdates(job, agencies) {
+  const resumableIndexes = getResumableRecipientIndexes(job);
+  const inspectionIndexes = resumableIndexes.filter((index) => (
+    job.inspectionVisitKey || job.recipients[index]?.inspectionVisitKey
+  ));
+  if (!inspectionIndexes.length) return { updates: [], error: '' };
+
+  const agenciesById = new Map(agencies.map((agency) => [String(agency._id), agency]));
+  const updates = [];
+  for (const index of inspectionIndexes) {
+    const recipient = job.recipients[index];
+    const agency = agenciesById.get(String(recipient.agencyId));
+    if (!agency) {
+      return { updates: [], error: 'No se pudieron cargar las agencias para reanudar el envío de inspección.' };
+    }
+    const resolved = resolveAgencyMailRecipients(agency, {}, true);
+    if (Object.keys(resolved.errors).length) {
+      return {
+        updates: [],
+        error: `Configura correos de inspección válidos para ${agency.nombre} antes de reanudar el envío.`,
+      };
+    }
+    updates.push({ index, correo: resolved.correo, cc: resolved.cc, cco: resolved.cco });
+  }
+  return { updates, error: '' };
 }
 
 function serializeJob(job) {
@@ -271,7 +317,9 @@ async function createMailJob(req, res, next) {
       ...agenciesById.get(id).toObject(),
       archivos: filesByAgency.get(id) || {},
     }));
-    const withoutEmail = orderedAgencies.filter((agency) => !EMAIL_PATTERN.test(String(agency.correo || '').trim()));
+    const withoutEmail = visitContextByAgency.size
+      ? []
+      : orderedAgencies.filter((agency) => !EMAIL_PATTERN.test(String(agency.correo || '').trim()));
     if (withoutEmail.length) {
       return res.status(400).json({
         message: `No se inició el envío: ${withoutEmail.map((agency) => agency.nombre).join(', ')} no tiene un correo válido.`,
@@ -280,19 +328,27 @@ async function createMailJob(req, res, next) {
 
     const recipients = [];
     for (const agency of orderedAgencies) {
-      const errors = {};
-      const primaryEmail = agency.correo.trim().toLowerCase();
-      const cc = mergeEmailLists([template.cc, agency.cc], 'cc', errors)
-        .filter((email) => email !== primaryEmail);
-      const cco = mergeEmailLists([template.cco, agency.cco], 'cco', errors)
-        .filter((email) => email !== primaryEmail && !cc.includes(email));
-      if (Object.keys(errors).length) {
-        return res.status(400).json({ message: `Hay direcciones CC/CCO no válidas para ${agency.nombre}.`, errors });
+      const inspectionMode = visitContextByAgency.has(String(agency._id));
+      const mailRecipients = resolveAgencyMailRecipients(agency, template, inspectionMode);
+      if (Object.keys(mailRecipients.errors).length) {
+        if (inspectionMode && mailRecipients.errors.correoInspeccion === 'At least one inspection email address is required') {
+          return res.status(400).json({
+            message: `No se inició el envío: ${agency.nombre} no tiene correos de inspección configurados.`,
+          });
+        }
+        return res.status(400).json({
+          message: inspectionMode
+            ? `Hay direcciones de inspección no válidas para ${agency.nombre}.`
+            : mailRecipients.errors.correo
+              ? `No se inició el envío: ${agency.nombre} no tiene un correo válido.`
+              : `Hay direcciones CC/CCO no válidas para ${agency.nombre}.`,
+          errors: mailRecipients.errors,
+        });
       }
       recipients.push({
         agencyId: String(agency._id),
         agencyName: agency.nombre,
-        correo: primaryEmail,
+        correo: mailRecipients.correo,
         consultantName: consultantNameById.get(String(agency.consultantId || '')) || '',
         ...(visitContextByAgency.has(String(agency._id)) ? {
           inspectionVisit: {
@@ -304,8 +360,8 @@ async function createMailJob(req, res, next) {
           },
           inspectionVisitKey: visitContextByAgency.get(String(agency._id)).key,
         } : {}),
-        cc,
-        cco,
+        cc: mailRecipients.cc,
+        cco: mailRecipients.cco,
         attachments: resolveAgencyAttachments(agency, template, Number(year), Number(month)),
       });
     }
@@ -402,6 +458,22 @@ async function resumeMailJob(req, res, next) {
       });
     }
 
+    const isInspectionJob = Boolean(job.inspectionVisitKey)
+      || job.recipients.some((recipient) => Boolean(recipient.inspectionVisitKey));
+    let inspectionRecipientUpdates = [];
+    if (isInspectionJob) {
+      const agencyIds = [...new Set(resumableIndexes
+        .map((index) => job.recipients[index])
+        .filter((recipient) => job.inspectionVisitKey || recipient.inspectionVisitKey)
+        .map((recipient) => recipient.agencyId))];
+      const agencies = await Agency.find({ _id: { $in: agencyIds } })
+        .select('_id nombre correoInspeccion')
+        .lean();
+      const resolution = getInspectionRecipientUpdates(job, agencies);
+      if (resolution.error) return res.status(409).json({ message: resolution.error });
+      inspectionRecipientUpdates = resolution.updates;
+    }
+
     const activeJob = await MailJob.exists({
       owner: req.user._id,
       status: { $in: ['queued', 'processing'] },
@@ -439,6 +511,11 @@ async function resumeMailJob(req, res, next) {
     }
 
     const results = job.results.map((result) => result.toObject?.() || result);
+    inspectionRecipientUpdates.forEach(({ index, correo, cc, cco }) => {
+      job.recipients[index].correo = correo;
+      job.recipients[index].cc = cc;
+      job.recipients[index].cco = cco;
+    });
     resumableIndexes.forEach((index) => {
       results[index] = {
         ...results[index],
@@ -509,4 +586,6 @@ module.exports = {
   getMailJob,
   resumeMailJob,
   resolveAgencyAttachments,
+  resolveAgencyMailRecipients,
+  getInspectionRecipientUpdates,
 };

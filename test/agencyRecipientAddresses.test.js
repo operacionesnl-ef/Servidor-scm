@@ -30,6 +30,26 @@ test('leaves omitted CC and CCO unchanged during agency updates', () => {
   assert.equal(Object.hasOwn(value, 'cco'), false);
 });
 
+test('validates, normalizes, and preserves multiple inspection email addresses', () => {
+  const { errors, value } = validateAgencyInput({
+    ...baseAgency,
+    correoInspeccion: [' Inspeccion@example.com ', 'auditoria@example.com'],
+  }, false);
+
+  assert.deepEqual(errors, {});
+  assert.deepEqual(value.correoInspeccion, [
+    'inspeccion@example.com',
+    'auditoria@example.com',
+  ]);
+
+  const partial = validateAgencyInput({
+    ...baseAgency,
+    nombre: 'Agencia Centro',
+  }, true);
+  assert.deepEqual(partial.errors, {});
+  assert.equal(Object.hasOwn(partial.value, 'correoInspeccion'), false);
+});
+
 test('rejects invalid per-agency recipient addresses', () => {
   const { errors } = validateAgencyInput({
     ...baseAgency,
@@ -37,4 +57,13 @@ test('rejects invalid per-agency recipient addresses', () => {
   }, false);
 
   assert.equal(errors['cc.0'], 'Must be a valid email address');
+});
+
+test('rejects invalid inspection email addresses', () => {
+  const { errors } = validateAgencyInput({
+    ...baseAgency,
+    correoInspeccion: ['not-an-address'],
+  }, false);
+
+  assert.equal(errors['correoInspeccion.0'], 'Must be a valid email address');
 });

@@ -3,6 +3,8 @@
 const { google } = require('googleapis');
 
 const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const DRIVE_METADATA_READ_SCOPE = 'https://www.googleapis.com/auth/drive.metadata.readonly';
+const DRIVE_OAUTH_SCOPES = [DRIVE_FILE_SCOPE, DRIVE_METADATA_READ_SCOPE];
 
 function getGoogleDriveOAuthConfig() {
   const {
@@ -10,17 +12,25 @@ function getGoogleDriveOAuthConfig() {
     GOOGLE_OAUTH_CLIENT_SECRET,
     GOOGLE_OAUTH_REDIRECT_URI,
     GOOGLE_OAUTH_REFRESH_TOKEN,
+    GOOGLE_DRIVE_REFRESH_TOKEN,
     GOOGLE_DRIVE_ROOT_FOLDER_ID,
     GOOGLE_DRIVE_ROOT_FOLDER_NAME,
+    DRIVE_WATCH_WEBHOOK_URL,
   } = process.env;
 
   return {
     clientId: GOOGLE_OAUTH_CLIENT_ID,
     clientSecret: GOOGLE_OAUTH_CLIENT_SECRET,
     redirectUri: GOOGLE_OAUTH_REDIRECT_URI,
-    refreshToken: GOOGLE_OAUTH_REFRESH_TOKEN,
+    refreshToken: GOOGLE_OAUTH_REFRESH_TOKEN || GOOGLE_DRIVE_REFRESH_TOKEN,
+    refreshTokenSource: GOOGLE_OAUTH_REFRESH_TOKEN
+      ? 'GOOGLE_OAUTH_REFRESH_TOKEN'
+      : GOOGLE_DRIVE_REFRESH_TOKEN
+        ? 'GOOGLE_DRIVE_REFRESH_TOKEN'
+        : '',
     rootFolderId: GOOGLE_DRIVE_ROOT_FOLDER_ID,
     rootFolderName: GOOGLE_DRIVE_ROOT_FOLDER_NAME,
+    watchWebhookUrl: DRIVE_WATCH_WEBHOOK_URL,
   };
 }
 
@@ -42,6 +52,8 @@ function createGoogleDriveClient(config = getGoogleDriveOAuthConfig()) {
 
 module.exports = {
   DRIVE_FILE_SCOPE,
+  DRIVE_METADATA_READ_SCOPE,
+  DRIVE_OAUTH_SCOPES,
   createGoogleDriveClient,
   createGoogleDriveOAuthClient,
   getGoogleDriveOAuthConfig,

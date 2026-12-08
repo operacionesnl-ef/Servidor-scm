@@ -10,6 +10,7 @@ const notFound = require('./middlewares/notFound');
 const errorHandler = require('./middlewares/errorHandler');
 const { startMailJobWorker } = require('./services/mailJobWorker');
 const { startAgencyRefreshJobWorker } = require('./services/agencyRefreshJobWorker');
+const { startDriveSyncWorker } = require('./services/automaticRefreshWorker');
 const { startActivityLogCleanupWorker } = require('./services/activityLogCleanupWorker');
 const { startCalendarReminderWorker } = require('./services/calendarReminderWorker');
 const { startForReportExcelWorker } = require('./formatosGeneradores/for/services/forReportExcelWorker');
@@ -196,6 +197,7 @@ connectDB().then(async () => {
   startCalendarReminderWorker();
 
   app.listen(PORT, async () => {
+    await startDriveSyncWorker();
     await logServerEvent('server_started');
     logStartup({
       port: PORT,

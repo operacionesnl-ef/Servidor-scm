@@ -49,6 +49,54 @@ test('lists paginated Drive descendants on the server and retains folder paths',
   assert.equal(requests[1].pageToken, 'next');
 });
 
+test('fails explicitly instead of returning a truncated folder after the descendant cap', async () => {
+  const files = Array.from({ length: 5001 }, (_, index) => ({
+    id: `file-${index}`,
+    name: `document-${index}.pdf`,
+    parents: ['root'],
+  }));
+  const drive = {
+    files: {
+      async list() {
+        return { data: { files } };
+      },
+    },
+  };
+
+  await assert.rejects(listDescendants(drive, 'root'), /5000 descendientes/);
+});
+
+test('fails explicitly when the Drive tree contains descendants beyond the supported depth', async () => {
+  const childrenByParent = new Map();
+  let parentId = 'root';
+  for (let depth = 1; depth <= 8; depth += 1) {
+    const folderId = `folder-${depth}`;
+    childrenByParent.set(parentId, [{
+      id: folderId,
+      name: folderId,
+      mimeType: 'application/vnd.google-apps.folder',
+      parents: [parentId],
+    }]);
+    parentId = folderId;
+  }
+  childrenByParent.set(parentId, [{
+    id: 'too-deep',
+    name: 'document.pdf',
+    mimeType: 'application/pdf',
+    parents: [parentId],
+  }]);
+  const drive = {
+    files: {
+      async list(options) {
+        const folderId = options.q.match(/^'([^']+)'/)[1];
+        return { data: { files: childrenByParent.get(folderId) || [] } };
+      },
+    },
+  };
+
+  await assert.rejects(listDescendants(drive, 'root'), /profundidad máxima de 8/);
+});
+
 test('builds persisted file records and clears existing slots without a match', () => {
   const agency = {
     archivos: {

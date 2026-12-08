@@ -24,7 +24,7 @@ const CAMPOS = {
 };
 
 const CASILLAS = {
-  // Ajusta la posición x/y de cada carácter de forma independiente (puntos PDF).
+  
   curp: {
     posiciones: [
       { x: 34, y: 605 }, { x: 50, y: 605 }, { x: 66, y: 605 },

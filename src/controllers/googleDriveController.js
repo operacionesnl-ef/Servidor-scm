@@ -2,7 +2,12 @@
 
 const crypto = require('node:crypto');
 const { google } = require('googleapis');
-const { DRIVE_FILE_SCOPE, createGoogleDriveOAuthClient, getGoogleDriveOAuthConfig } = require('../config/googleDrive');
+const {
+  DRIVE_METADATA_READ_SCOPE,
+  DRIVE_OAUTH_SCOPES,
+  createGoogleDriveOAuthClient,
+  getGoogleDriveOAuthConfig,
+} = require('../config/googleDrive');
 const GoogleDriveOAuthState = require('../models/GoogleDriveOAuthState');
 const { findOrCreateRootFolder, getRootFolderStatus } = require('../services/googleDriveService');
 
@@ -29,7 +34,7 @@ async function startGoogleDriveAuthorization(req, res, next) {
     const authorizationUrl = oauthClient.generateAuthUrl({
       access_type: 'offline',
       prompt: 'consent',
-      scope: [DRIVE_FILE_SCOPE],
+      scope: DRIVE_OAUTH_SCOPES,
       state,
     });
     res.set(NO_STORE_HEADERS).json({ authorizationUrl });
@@ -71,6 +76,16 @@ async function completeGoogleDriveAuthorization(req, res, next) {
     }
 
     oauthClient.setCredentials(tokens);
+    if (!tokens.access_token) {
+      return res.status(502).json({ message: 'Google no devolvió un access token para comprobar los permisos.' });
+    }
+    const tokenInfo = await oauthClient.getTokenInfo(tokens.access_token);
+    if (!(tokenInfo.scopes || []).includes(DRIVE_METADATA_READ_SCOPE)) {
+      return res.status(403).json({
+        message: 'Google no concedió drive.metadata.readonly. Vuelve a autorizar Drive y acepta los permisos solicitados.',
+        grantedScopes: tokenInfo.scopes || [],
+      });
+    }
     const { rootFolderName } = config;
     const drive = google.drive({ version: 'v3', auth: oauthClient });
     const rootFolder = await findOrCreateRootFolder(drive, rootFolderName);
@@ -78,9 +93,10 @@ async function completeGoogleDriveAuthorization(req, res, next) {
     return res.json({
       message: 'Autorización completada. Configura estos valores como secretos del backend y después elimina el refresh token de esta respuesta.',
       environment: {
-        GOOGLE_DRIVE_REFRESH_TOKEN: tokens.refresh_token,
+        GOOGLE_OAUTH_REFRESH_TOKEN: tokens.refresh_token,
         GOOGLE_DRIVE_ROOT_FOLDER_ID: rootFolder.id,
       },
+      grantedScopes: tokenInfo.scopes,
       folder: { name: rootFolder.name },
     });
   } catch (error) {

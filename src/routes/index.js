@@ -20,6 +20,7 @@ const repRoutes = require('../formatosGeneradores/rep/routes/repRoutes');
 const revRoutes = require('../formatosGeneradores/rev/routes/revRoutes');
 const dc3Routes = require('../formatosGeneradores/dc3/routes/dc3Routes');
 const requireAuth = require('../middlewares/requireAuth');
+const { handleDriveWatchNotification } = require('../controllers/driveSyncController');
 
 const denyConsultor = (req, res, next) => {
   if (req.user?.rol === 'consultor') {
@@ -30,6 +31,7 @@ const denyConsultor = (req, res, next) => {
 
 router.use('/auth', authRoutes);
 router.use('/publico/formularios', publicFormRoutes);
+router.post('/google-drive/watch/notifications', handleDriveWatchNotification);
 router.use(requireAuth, (req, res, next) => {
   const isOrganizer = req.user?.rol === 'organizador';
   const path = req.path;

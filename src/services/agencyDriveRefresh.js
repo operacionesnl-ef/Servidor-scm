@@ -53,14 +53,26 @@ function mergeSystemFileWithDrive(existingFile, driveFile) {
   };
 }
 
-async function listDescendants(drive, rootFolderId) {
-  const descendants = [];
+async function* iterateDriveDescendants(drive, rootFolderId) {
   const queue = [{ id: rootFolderId, depth: 0, folderPath: [] }];
   const visited = new Set([rootFolderId]);
 
-  while (queue.length && descendants.length < MAX_DESCENDANTS) {
+  while (queue.length) {
     const current = queue.shift();
-    if (current.depth >= MAX_DEPTH) continue;
+    if (current.depth >= MAX_DEPTH) {
+      const { data } = await drive.files.list({
+        q: `'${quoteDriveQueryValue(current.id)}' in parents and trashed = false`,
+        fields: 'files(id)',
+        pageSize: 1,
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+        corpora: 'allDrives',
+      });
+      if (data.files?.length) {
+        throw new Error(`La carpeta de Drive supera la profundidad máxima de ${MAX_DEPTH} niveles.`);
+      }
+      continue;
+    }
 
     let pageToken;
     do {
@@ -75,11 +87,12 @@ async function listDescendants(drive, rootFolderId) {
       });
 
       for (const child of data.files || []) {
-        descendants.push({
+        const descendant = {
           ...child,
           folderPath: current.folderPath,
           path: [...current.folderPath, child.name].filter(Boolean).join('/'),
-        });
+        };
+        yield descendant;
         if (child.mimeType === FOLDER_MIME && !visited.has(child.id)) {
           visited.add(child.id);
           queue.push({
@@ -88,12 +101,20 @@ async function listDescendants(drive, rootFolderId) {
             folderPath: [...current.folderPath, child.name],
           });
         }
-        if (descendants.length >= MAX_DESCENDANTS) break;
       }
       pageToken = data.nextPageToken || '';
-    } while (pageToken && descendants.length < MAX_DESCENDANTS);
+    } while (pageToken);
   }
+}
 
+async function listDescendants(drive, rootFolderId) {
+  const descendants = [];
+  for await (const descendant of iterateDriveDescendants(drive, rootFolderId)) {
+    if (descendants.length >= MAX_DESCENDANTS) {
+      throw new Error(`La carpeta de Drive supera el límite de ${MAX_DESCENDANTS} descendientes por agencia.`);
+    }
+    descendants.push(descendant);
+  }
   return descendants;
 }
 
@@ -222,6 +243,7 @@ async function refreshAgencyFromDrive(agency, drive, year, month, folderId) {
 
 module.exports = {
   buildAgencyRefresh,
+  iterateDriveDescendants,
   listDescendants,
   mergeSystemFileWithDrive,
   refreshAgencyFromDrive,
