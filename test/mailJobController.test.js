@@ -2,7 +2,98 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { resolveAgencyAttachments } = require('../src/controllers/mailJobController');
+const {
+  resolveAgencyAttachments,
+  resolveAgencyMailRecipients,
+  getInspectionRecipientUpdates,
+} = require('../src/controllers/mailJobController');
+
+test('inspection emails use only the configured addresses and never add CC or CCO', () => {
+  const recipients = resolveAgencyMailRecipients({
+    correo: 'gerente@example.com',
+    correoInspeccion: [' Inspeccion@example.com ', 'auditoria@example.com'],
+    cc: ['agencia-cc@example.com'],
+    cco: ['agencia-cco@example.com'],
+  }, {
+    cc: ['plantilla-cc@example.com'],
+    cco: ['plantilla-cco@example.com'],
+  }, true);
+
+  assert.deepEqual(recipients, {
+    correo: 'inspeccion@example.com, auditoria@example.com',
+    cc: [],
+    cco: [],
+    errors: {},
+  });
+});
+
+test('inspection mail recipient resolution rejects empty and malformed inspection lists', () => {
+  assert.deepEqual(
+    resolveAgencyMailRecipients({ correo: 'manager@example.com', correoInspeccion: [] }, {}, true),
+    {
+      correo: '',
+      cc: [],
+      cco: [],
+      errors: { correoInspeccion: 'At least one inspection email address is required' },
+    },
+  );
+  assert.deepEqual(
+    resolveAgencyMailRecipients({ correoInspeccion: ['not-an-address'] }, {}, true),
+    {
+      correo: '',
+      cc: [],
+      cco: [],
+      errors: { 'correoInspeccion.0': 'Must be a valid email address' },
+    },
+  );
+});
+
+test('inspection job resume refreshes only pending recipients from agency configuration', () => {
+  const job = {
+    recipients: [
+      { agencyId: 'sent-agency', inspectionVisitKey: 'visit-sent' },
+      { agencyId: 'retry-agency', inspectionVisitKey: 'visit-retry' },
+    ],
+    results: [
+      { status: 'sent' },
+      { status: 'failed', retryable: true },
+    ],
+  };
+  const agencies = [{
+    _id: 'retry-agency',
+    nombre: 'Agencia Centro',
+    correoInspeccion: ['inspeccion@example.com', 'auditoria@example.com'],
+  }];
+
+  assert.deepEqual(getInspectionRecipientUpdates(job, agencies), {
+    updates: [{
+      index: 1,
+      correo: 'inspeccion@example.com, auditoria@example.com',
+      cc: [],
+      cco: [],
+    }],
+    error: '',
+  });
+});
+
+test('regular mail keeps the existing manager, CC, and CCO recipients', () => {
+  assert.deepEqual(
+    resolveAgencyMailRecipients({
+      correo: 'Manager@example.com',
+      cc: ['agency-cc@example.com'],
+      cco: [],
+    }, {
+      cc: ['template-cc@example.com'],
+      cco: ['template-cco@example.com'],
+    }, false),
+    {
+      correo: 'manager@example.com',
+      cc: ['template-cc@example.com', 'agency-cc@example.com'],
+      cco: ['template-cco@example.com'],
+      errors: {},
+    },
+  );
+});
 
 test('does not require an optional agency attachment when it is absent', () => {
   const agency = { nombre: 'Agencia Norte', archivos: {} };

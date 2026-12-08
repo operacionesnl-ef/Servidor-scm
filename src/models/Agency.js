@@ -28,6 +28,7 @@ const agencySchema = new mongoose.Schema(
     longitud: { type: Number, min: -180, max: 180 },
     latitud: { type: Number, min: -90, max: 90 },
     correo: { type: String, required: false, lowercase: true, trim: true },
+    correoInspeccion: { type: [String], default: [] },
     gerente: { type: String, trim: true, maxlength: 120 },
     telefonoGerente: { type: String, trim: true, maxlength: 40 },
     seguimiento: { type: String, trim: true, maxlength: 4000 },

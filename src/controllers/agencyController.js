@@ -84,6 +84,7 @@ const ALLOWED_FIELDS = new Set([
   'longitud',
   'latitud',
   'correo',
+  'correoInspeccion',
   'gerente',
   'telefonoGerente',
   'seguimiento',
@@ -112,6 +113,7 @@ const AGENCY_HISTORY_FIELD_LABELS = {
   longitud: 'Longitud',
   latitud: 'Latitud',
   correo: 'Correo',
+  correoInspeccion: 'Correo de inspección',
   gerente: 'Gerente',
   telefonoGerente: 'Teléfono del gerente',
   seguimiento: 'Seguimiento',
@@ -329,7 +331,7 @@ const validateAgencyInput = (body, partial) => {
     }
   }
 
-  for (const field of ['cc', 'cco']) {
+  for (const field of ['correoInspeccion', 'cc', 'cco']) {
     const emails = normalizeEmailList(body[field], field, errors, {
       partial: partial || body[field] === undefined,
     });
@@ -651,7 +653,7 @@ const updateAgency = async (req, res, next) => {
     }
 
     const historyFields = [
-      'nombre', 'razonSocial', 'RFC', 'direccion', 'ciudad', 'longitud', 'latitud', 'correo', 'gerente', 'telefonoGerente',
+      'nombre', 'razonSocial', 'RFC', 'direccion', 'ciudad', 'longitud', 'latitud', 'correo', 'correoInspeccion', 'gerente', 'telefonoGerente',
       'seguimiento', 'cc', 'cco', 'entidadFederativa', 'status', 'consultantId', 'auxiliaryConsultantId', 'fileNameCode', 'archivos',
       'marca', 'reviewPeriods',
     ];
@@ -659,7 +661,7 @@ const updateAgency = async (req, res, next) => {
       historyFields.map((field) => [field, historyValue(getAgencyField(agency, field))]),
     );
     for (const field of [
-      'nombre','razonSocial','RFC','direccion', 'ciudad', 'longitud', 'latitud', 'correo', 'gerente', 'telefonoGerente', 'seguimiento',
+      'nombre','razonSocial','RFC','direccion', 'ciudad', 'longitud', 'latitud', 'correo', 'correoInspeccion', 'gerente', 'telefonoGerente', 'seguimiento',
       'cc', 'cco', 'entidadFederativa', 'status', 'consultantId', 'auxiliaryConsultantId',
       'marca',
       'fileNameCode',

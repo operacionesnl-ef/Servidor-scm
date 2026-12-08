@@ -2,8 +2,20 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const mongoose = require('mongoose');
 const Agency = require('../src/models/Agency');
+const AgencyHistory = require('../src/models/AgencyHistory');
 const { validateAgencyInput } = require('../src/controllers/agencyController');
+const { updateAgency } = require('../src/controllers/agencyController');
+
+function response() {
+  return {
+    statusCode: 200,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+}
 
 test('validates and trims agency expediente contact fields', () => {
   const { errors, value } = validateAgencyInput({
@@ -143,4 +155,43 @@ test('rejects invalid or overlong agency expediente contact fields', () => {
   assert.equal(errors.gerente, 'Must be a string');
   assert.equal(errors.telefonoGerente, 'Must not exceed 40 characters');
   assert.equal(errors.seguimiento, 'Must not exceed 4000 characters');
+});
+
+test('persists inspection recipient emails when updating an agency', async () => {
+  const originalFindById = Agency.findById;
+  const originalHistoryCreate = AgencyHistory.create;
+  const agency = {
+    _id: new mongoose.Types.ObjectId(),
+    nombre: 'Agencia Centro',
+    correo: 'centro@example.com',
+    correoInspeccion: [],
+    marca: '',
+    fileNameCode: '',
+    updatedAt: new Date(),
+    set(field, value) { this[field] = value; },
+    async save() { this.updatedAt = new Date(); },
+  };
+  Agency.findById = async () => agency;
+  AgencyHistory.create = async (entry) => entry;
+
+  try {
+    const res = response();
+    await updateAgency({
+      method: 'PUT',
+      params: { id: String(agency._id) },
+      user: { _id: new mongoose.Types.ObjectId(), rol: 'admin' },
+      body: {
+        nombre: 'Agencia Centro',
+        correo: 'centro@example.com',
+        entidadFederativa: 'Jalisco',
+        correoInspeccion: ['inspeccion@example.com', 'auditoria@example.com'],
+      },
+    }, res, (error) => { throw error; });
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(agency.correoInspeccion, ['inspeccion@example.com', 'auditoria@example.com']);
+  } finally {
+    Agency.findById = originalFindById;
+    AgencyHistory.create = originalHistoryCreate;
+  }
 });
