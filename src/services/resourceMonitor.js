@@ -5,7 +5,7 @@ const os = require('node:os');
 
 const DEFAULT_PAUSE_THRESHOLD_PERCENT = 90;
 const DEFAULT_RESUME_THRESHOLD_PERCENT = 80;
-const DEFAULT_MAIL_MIN_AVAILABLE_MEMORY_BYTES = 256 * 1024 * 1024;
+const DEFAULT_MAIL_MIN_AVAILABLE_MEMORY_BYTES = 56 * 1024 * 1024;
 const SAMPLE_INTERVAL_MS = 5000;
 const CGROUP_MEMORY_PATHS = [
   ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory.current'],

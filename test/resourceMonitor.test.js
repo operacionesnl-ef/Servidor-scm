@@ -69,6 +69,20 @@ test('resource monitor rejects invalid threshold configuration', () => {
   }
 });
 
+test('mail workers use a 56 MiB reserve by default', () => {
+  const originalEnvironment = saveResourceEnvironment();
+
+  try {
+    delete process.env.MAIL_MIN_AVAILABLE_MEMORY_BYTES;
+    process.env.MEMORY_LIMIT_BYTES = '9007199254740991';
+
+    const metrics = getResourceMetrics();
+    assert.equal(metrics.complexJobs.mailMinimumAvailableMemoryBytes, 56 * 1024 * 1024);
+  } finally {
+    restoreResourceEnvironment(originalEnvironment);
+  }
+});
+
 test('mail workers reserve memory before starting the next recipient', () => {
   const originalEnvironment = saveResourceEnvironment();
 
