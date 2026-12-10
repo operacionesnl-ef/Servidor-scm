@@ -6,6 +6,7 @@ const mongoose = require('mongoose');
 const CalendarEvent = require('../src/models/CalendarEvent');
 const CalendarEventModel = require('../src/models/CalendarEvent');
 const Agency = require('../src/models/Agency');
+const AgencyMonthlyInspection = require('../src/models/AgencyMonthlyInspection');
 const {
   createCalendarEvent,
   createCalendarEventSeries,
@@ -178,6 +179,82 @@ test('calendar API rejects moving an existing visit outside working hours', asyn
     assert.equal(event.saves, 0);
   } finally {
     CalendarEvent.findById = originalFindById;
+  }
+});
+
+test('calendar authorization updates the linked monthly inspection in the same transaction', async () => {
+  const originals = {
+    calendarFindById: CalendarEvent.findById,
+    inspectionFindOne: AgencyMonthlyInspection.findOne,
+    inspectionUpdateOne: AgencyMonthlyInspection.updateOne,
+    startSession: mongoose.startSession,
+  };
+  const session = {
+    withTransaction: async (operation) => operation(),
+    endSession: async () => {},
+  };
+  const inspectionId = new mongoose.Types.ObjectId();
+  const userId = new mongoose.Types.ObjectId();
+  let inspectionUpdate;
+  let savedAuthorization;
+  const event = {
+    _id: new mongoose.Types.ObjectId(),
+    type: 'agency_visit',
+    agencyId: null,
+    consultantId: null,
+    title: 'Visita mensual',
+    startAt: new Date('2026-10-15T10:00:00Z'),
+    endAt: new Date('2026-10-15T11:00:00Z'),
+    authorized: false,
+    updatedAt: new Date('2026-10-01T10:00:00Z'),
+    createdBy: userId,
+    async save(options) {
+      assert.equal(options.session, session);
+      savedAuthorization = this.authorized;
+    },
+    async populate() { return this; },
+  };
+  mongoose.startSession = async () => session;
+  CalendarEvent.findById = async () => event;
+  AgencyMonthlyInspection.findOne = () => ({
+    session(value) {
+      assert.equal(value, session);
+      return this;
+    },
+    select() { return this; },
+    lean: async () => ({ _id: inspectionId, authorizationStatus: 'pending' }),
+  });
+  AgencyMonthlyInspection.updateOne = async (filter, update, options) => {
+    assert.equal(options.session, session);
+    inspectionUpdate = { filter, update };
+    return { matchedCount: 1 };
+  };
+  try {
+    const res = response();
+    await updateCalendarEvent({
+      params: { id: String(event._id) },
+      user: { _id: userId },
+      body: { authorized: true },
+    }, res, (error) => { throw error; });
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(savedAuthorization, true);
+    assert.deepEqual(inspectionUpdate, {
+      filter: { _id: inspectionId, calendarEventId: event._id },
+      update: {
+        $set: {
+          authorizationStatus: 'authorized',
+          attendanceStatus: 'pending',
+          attendanceConfirmedBy: null,
+          attendanceConfirmedAt: null,
+        },
+      },
+    });
+  } finally {
+    CalendarEvent.findById = originals.calendarFindById;
+    AgencyMonthlyInspection.findOne = originals.inspectionFindOne;
+    AgencyMonthlyInspection.updateOne = originals.inspectionUpdateOne;
+    mongoose.startSession = originals.startSession;
   }
 });
 

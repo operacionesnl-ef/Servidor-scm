@@ -743,8 +743,68 @@ async function updateCalendarEvent(req, res, next) {
     }
     const previousAgencyId = eventAgencyId(event);
     const previousTitle = event.title;
-    Object.assign(event, value, { updatedBy: req.user._id });
-    await event.save();
+    const shouldSynchronizeInspection = value.authorized !== undefined
+      && value.authorized !== event.authorized
+      && (event.type === 'agency_visit' || value.type === 'agency_visit');
+    if (shouldSynchronizeInspection) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const inspection = await AgencyMonthlyInspection.findOne({
+            calendarEventId: event._id,
+          }).session(session).select('_id authorizationStatus').lean();
+          if (inspection) {
+            const nextAuthorizationStatus = value.authorized ? 'authorized' : 'unauthorized';
+            const authorizationChanged = (inspection.authorizationStatus || 'pending')
+              !== nextAuthorizationStatus;
+            if (authorizationChanged) {
+              const attendanceFields = nextAuthorizationStatus === 'authorized'
+                ? {
+                  attendanceStatus: 'pending',
+                  attendanceConfirmedBy: null,
+                  attendanceConfirmedAt: null,
+                }
+                : {
+                  attendanceStatus: null,
+                  attendanceConfirmedBy: null,
+                  attendanceConfirmedAt: null,
+                };
+              const updatedInspection = await AgencyMonthlyInspection.updateOne(
+                { _id: inspection._id, calendarEventId: event._id },
+                {
+                  $set: {
+                    authorizationStatus: nextAuthorizationStatus,
+                    ...attendanceFields,
+                  },
+                },
+                { session },
+              );
+              if (updatedInspection.matchedCount !== 1) {
+                const syncError = new Error('Monthly authorization changed while updating the calendar event.');
+                syncError.code = 'MONTHLY_VISIT_AUTHORIZATION_CONCURRENT';
+                throw syncError;
+              }
+            }
+          }
+          Object.assign(event, value, { updatedBy: req.user._id });
+          await event.save({ session });
+        });
+      } catch (error) {
+        if (error.code === 'MONTHLY_VISIT_AUTHORIZATION_CONCURRENT') {
+          return res.status(409).json({
+            success: false,
+            code: error.code,
+            message: 'La autorización mensual cambió durante la actualización. Recarga e inténtalo de nuevo.',
+          });
+        }
+        throw error;
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      Object.assign(event, value, { updatedBy: req.user._id });
+      await event.save();
+    }
     const nextRecipient = event.authorized ? await getVisitConsultant(event) : null;
     const scheduleChanged = previousEvent.startAt.getTime() !== event.startAt.getTime()
       || previousEvent.endAt.getTime() !== event.endAt.getTime()

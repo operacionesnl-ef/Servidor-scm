@@ -647,6 +647,8 @@ async function persistAssignment(assignment, period, generation) {
   }
 
   try {
+    const latestRecord = await AgencyMonthlyInspection.findById(record._id).lean();
+    if (!latestRecord) throw new Error('Monthly inspection record disappeared before calendar event creation.');
     await CalendarEvent.create({
       _id: eventId,
       title: assignment.sourceEvent.title || `Visita: ${assignment.agency.nombre}`,
@@ -656,7 +658,7 @@ async function persistAssignment(assignment, period, generation) {
       agencyId: assignment.agencyId,
       consultantId: assignment.consultantId,
       notes: assignment.sourceEvent.notes || '',
-      authorized: record.authorizationStatus === 'authorized',
+      authorized: latestRecord.authorizationStatus === 'authorized',
       reminders: assignment.sourceEvent.reminders || { enabled: false, minutesBefore: [] },
       recurrenceSeriesId: assignment.sourceEvent.recurrenceSeriesId || null,
       recurrence: assignment.sourceEvent.recurrence || null,
@@ -677,14 +679,6 @@ async function persistAssignment(assignment, period, generation) {
       },
     );
     throw error;
-  }
-
-  const latestRecord = await AgencyMonthlyInspection.findById(record._id).lean();
-  if (latestRecord && latestRecord.authorizationStatus !== record.authorizationStatus) {
-    await CalendarEvent.updateOne(
-      { _id: eventId },
-      { $set: { authorized: latestRecord.authorizationStatus === 'authorized' } },
-    );
   }
   return serializeResult(assignment, eventId);
 }
