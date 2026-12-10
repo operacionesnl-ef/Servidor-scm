@@ -19,6 +19,7 @@ const { deleteAgency } = require('../src/controllers/agencyController');
 const {
   scheduleMonthlyVisit,
   getMonthlyInspectionOverview,
+  updateMonthlyAuthorization,
   updateMonthlyVisitStatus,
 } = require('../src/controllers/agencyMonthlyInspectionController');
 const { appendAgencyNote } = require('../src/controllers/agencyNoteController');
@@ -113,6 +114,140 @@ test('monthly inspection schema constrains period, authorization and completion 
   assert.ok(errors.visitStatus);
   assert.ok(AgencyMonthlyInspection.schema.indexes()
     .some(([index, options]) => index.agencyId === 1 && index.period === 1 && options.unique));
+});
+
+test('monthly authorization reports when its linked calendar event cannot be synchronized', async () => {
+  const originals = {
+    agencyFindById: Agency.findById,
+    inspectionFindOne: AgencyMonthlyInspection.findOne,
+    inspectionFindOneAndUpdate: AgencyMonthlyInspection.findOneAndUpdate,
+    calendarUpdateOne: CalendarEvent.updateOne,
+    startSession: mongoose.startSession,
+  };
+  const agencyId = new mongoose.Types.ObjectId();
+  const eventId = new mongoose.Types.ObjectId();
+  const userId = new mongoose.Types.ObjectId();
+  const record = {
+    _id: new mongoose.Types.ObjectId(),
+    agencyId,
+    period: '2026-10',
+    authorizationStatus: 'authorized',
+    visitStatus: 'scheduled',
+    calendarEventId: eventId,
+    updatedAt: new Date(),
+  };
+  const session = {
+    withTransaction: async (operation) => operation(),
+    endSession: async () => {},
+  };
+  mongoose.startSession = async () => session;
+  Agency.findById = () => ({
+    select: async () => ({ _id: agencyId, nombre: 'Agencia Norte' }),
+  });
+  AgencyMonthlyInspection.findOne = () => ({
+    session(value) {
+      assert.equal(value, session);
+      return this;
+    },
+    select() { return this; },
+    lean: async () => ({ authorizationStatus: 'authorized', calendarEventId: eventId }),
+  });
+  AgencyMonthlyInspection.findOneAndUpdate = async (_filter, _update, options) => {
+    assert.equal(options.session, session);
+    return record;
+  };
+  CalendarEvent.updateOne = async (_filter, _update, options) => {
+    assert.equal(options.session, session);
+    return { matchedCount: 0 };
+  };
+
+  try {
+    const res = response();
+    await updateMonthlyAuthorization({
+      params: { id: String(agencyId), period: '2026-10' },
+      user: { _id: userId, rol: 'admin' },
+      body: { authorizationStatus: 'authorized' },
+    }, res, (error) => { throw error; });
+
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.body.code, 'MONTHLY_VISIT_CALENDAR_SYNC_FAILED');
+  } finally {
+    Agency.findById = originals.agencyFindById;
+    AgencyMonthlyInspection.findOne = originals.inspectionFindOne;
+    AgencyMonthlyInspection.findOneAndUpdate = originals.inspectionFindOneAndUpdate;
+    CalendarEvent.updateOne = originals.calendarUpdateOne;
+    mongoose.startSession = originals.startSession;
+  }
+});
+
+test('monthly authorization updates its linked event in the same transaction', async () => {
+  const originals = {
+    agencyFindById: Agency.findById,
+    inspectionFindOne: AgencyMonthlyInspection.findOne,
+    inspectionFindOneAndUpdate: AgencyMonthlyInspection.findOneAndUpdate,
+    calendarUpdateOne: CalendarEvent.updateOne,
+    startSession: mongoose.startSession,
+  };
+  const agencyId = new mongoose.Types.ObjectId();
+  const eventId = new mongoose.Types.ObjectId();
+  const userId = new mongoose.Types.ObjectId();
+  const record = {
+    _id: new mongoose.Types.ObjectId(),
+    agencyId,
+    period: '2026-10',
+    authorizationStatus: 'authorized',
+    visitStatus: 'scheduled',
+    calendarEventId: eventId,
+    updatedAt: new Date(),
+  };
+  const session = {
+    withTransaction: async (operation) => operation(),
+    endSession: async () => {},
+  };
+  let eventUpdate;
+  mongoose.startSession = async () => session;
+  Agency.findById = () => ({
+    select: async () => ({ _id: agencyId, nombre: 'Agencia Norte' }),
+  });
+  AgencyMonthlyInspection.findOne = () => ({
+    session(value) {
+      assert.equal(value, session);
+      return this;
+    },
+    select() { return this; },
+    lean: async () => ({ authorizationStatus: 'authorized', calendarEventId: eventId }),
+  });
+  AgencyMonthlyInspection.findOneAndUpdate = async (_filter, _update, options) => {
+    assert.equal(options.session, session);
+    return record;
+  };
+  CalendarEvent.updateOne = async (filter, update, options) => {
+    assert.equal(options.session, session);
+    eventUpdate = { filter, update };
+    return { matchedCount: 1 };
+  };
+
+  try {
+    const res = response();
+    await updateMonthlyAuthorization({
+      params: { id: String(agencyId), period: '2026-10' },
+      user: { _id: userId, rol: 'admin' },
+      body: { authorizationStatus: 'authorized' },
+    }, res, (error) => { throw error; });
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.data.authorizationStatus, 'authorized');
+    assert.deepEqual(eventUpdate, {
+      filter: { _id: eventId, agencyId, type: 'agency_visit' },
+      update: { $set: { authorized: true, updatedBy: userId } },
+    });
+  } finally {
+    Agency.findById = originals.agencyFindById;
+    AgencyMonthlyInspection.findOne = originals.inspectionFindOne;
+    AgencyMonthlyInspection.findOneAndUpdate = originals.inspectionFindOneAndUpdate;
+    CalendarEvent.updateOne = originals.calendarUpdateOne;
+    mongoose.startSession = originals.startSession;
+  }
 });
 
 test('appended agency note always uses the authenticated author and cannot be edited here', async () => {
@@ -228,6 +363,7 @@ test('monthly visit uses agency consultant relation and creates exactly one cale
     assert.deepEqual(createdEvent.agencyId, agencyId);
     assert.deepEqual(createdEvent.consultantId, consultantId);
     assert.equal(createdEvent.type, 'agency_visit');
+    assert.equal(createdEvent.authorized, true);
     assert.equal(res.body.data.record.calendarEventId, String(createdEvent._id));
     assert.equal(createdNotification.audience, 'personal');
     assert.equal(String(createdNotification.recipientUserId), String(consultantId));
@@ -552,7 +688,7 @@ test('monthly visit cannot be marked complete without a linked calendar event', 
     const res = response();
     await updateMonthlyVisitStatus({
       params: { id: new mongoose.Types.ObjectId().toString(), period: '2026-10' },
-      user: { _id: new mongoose.Types.ObjectId(), rol: 'admin' },
+      user: { _id: userId, rol: 'admin' },
       body: { status: 'completed' },
     }, res, (error) => { throw error; });
     assert.equal(res.statusCode, 400);
