@@ -45,6 +45,7 @@ const {
   getMonthlyInspection,
   getMonthlyInspectionOverview,
   scheduleMonthlyVisit,
+  resetMonthlyInspection,
   updateMonthlyAuthorization,
   updateMonthlyVisitStatus,
   confirmMonthlyVisitAttendance,
@@ -122,6 +123,7 @@ router.get('/:id/monthly-files/:period', getAgencyMonthlyFiles);
 router.put('/:id/monthly-files/:period', requireAdminOrDeveloper, saveAgencyMonthlyFiles);
 router.get('/monthly-records/:period/overview', getMonthlyInspectionOverview);
 router.put('/:id/monthly-records/:period', requireAdminOrDeveloper, updateMonthlyAuthorization);
+router.delete('/:id/monthly-records/:period/reset', requireAdminOrDeveloper, resetMonthlyInspection);
 router.post('/:id/monthly-records/:period/visit', requireAdminOrDeveloper, scheduleMonthlyVisit);
 router.patch('/:id/monthly-records/:period/visit', updateMonthlyVisitStatus);
 router.patch('/:id/monthly-records/:period/attendance', confirmMonthlyVisitAttendance);

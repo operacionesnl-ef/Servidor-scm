@@ -245,6 +245,83 @@ async function getMonthlyInspectionOverview(req, res, next) {
   }
 }
 
+async function resetMonthlyInspection(req, res, next) {
+  if (!validAgencyId(req.params.id, res) || !validPeriod(req.params.period, res)) return;
+  if (Object.keys(req.body || {}).length) {
+    return validationFailure(res, { body: 'This reset request does not accept a body' });
+  }
+
+  try {
+    const agency = await findAgencyOr404(req.params.id, res);
+    if (!agency) return;
+
+    let record = await AgencyMonthlyInspection.findOne({
+      agencyId: agency._id,
+      period: req.params.period,
+    });
+    let deletedEventId = null;
+    deletedEventId = record?.calendarEventId ? String(record.calendarEventId) : null;
+
+    if (deletedEventId) {
+      await CalendarEvent.deleteOne({
+        _id: record.calendarEventId,
+        agencyId: agency._id,
+        type: 'agency_visit',
+      });
+      await MailJob.deleteMany({
+        $or: [
+          { 'inspectionVisit.calendarEventId': record.calendarEventId },
+          { 'recipients.inspectionVisit.calendarEventId': record.calendarEventId },
+        ],
+      });
+    }
+
+    record = await AgencyMonthlyInspection.findOneAndUpdate(
+      { agencyId: agency._id, period: req.params.period },
+      {
+        $set: {
+          authorizationStatus: 'unauthorized',
+          visitStatus: 'pending',
+          scheduleStatus: 'pending',
+          scheduleReason: '',
+          scheduleGenerationId: null,
+          attendanceStatus: null,
+          attendanceConfirmedBy: null,
+          attendanceConfirmedAt: null,
+          calendarEventId: null,
+          reminderClaimedAt: null,
+          reminderSentAt: null,
+          reminderSentTo: [],
+        },
+      },
+      {
+        new: true,
+        upsert: true,
+        runValidators: true,
+        setDefaultsOnInsert: true,
+      },
+    );
+
+    await recordAgencyHistory({
+      agencyId: agency._id,
+      actor: req.user,
+      action: 'monthly_inspection_reset',
+      summary: 'Inspección mensual eliminada y reiniciada',
+      details: {
+        period: req.params.period,
+        deletedEventId,
+      },
+    });
+
+    return success(res, {
+      record: serializeRecord(record),
+      deletedEventId,
+    }, 'Monthly inspection reset');
+  } catch (error) {
+    return next(error);
+  }
+}
+
 async function updateMonthlyAuthorization(req, res, next) {
   if (!validAgencyId(req.params.id, res) || !validPeriod(req.params.period, res)) return;
   const { authorizationStatus } = req.body || {};
@@ -806,6 +883,7 @@ module.exports = {
   getMonthlyInspection,
   getMonthlyInspectionOverview,
   scheduleMonthlyVisit,
+  resetMonthlyInspection,
   updateMonthlyAuthorization,
   updateMonthlyVisitStatus,
   confirmMonthlyVisitAttendance,
