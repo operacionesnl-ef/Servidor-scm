@@ -62,11 +62,13 @@ function serializeHistoryLog(log, user) {
     totalCancelados: recipients.filter((recipient) => recipient.status === 'cancelled').length,
     batchStatus,
     createdAt: log.createdAt,
+    updatedAt: log.updatedAt,
     recipients: recipients.map((recipient) => ({
       agencyId: String(recipient.agencyId),
       agencyName: recipient.agencyName,
       correo: recipient.correo,
       status: recipient.status,
+      sentAt: recipient.sentAt || null,
       error: recipient.error || '',
       retryable: Boolean(recipient.retryable),
     })),
@@ -84,6 +86,7 @@ function serializeHistoryDetail(log, user) {
       correo: recipient.correo,
       status: recipient.status,
       gmailMessageId: recipient.gmailMessageId || '',
+      sentAt: recipient.sentAt || null,
       error: recipient.error || '',
       retryable: Boolean(recipient.retryable),
       attachedFiles: recipient.attachedFiles || [],
@@ -237,7 +240,7 @@ async function getMailLogs(req, res) {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(parsedLimit)
-      .select('mailJobId mailJobStatus sentBy templateKey templateName year month asuntoResuelto recipients.agencyId recipients.agencyName recipients.correo recipients.status recipients.error recipients.retryable totalEnviados totalFallidos batchStatus createdAt updatedAt');
+      .select('mailJobId mailJobStatus sentBy templateKey templateName year month asuntoResuelto recipients.agencyId recipients.agencyName recipients.correo recipients.status recipients.sentAt recipients.error recipients.retryable totalEnviados totalFallidos batchStatus createdAt updatedAt');
 
     return res.json({
       total,

@@ -41,6 +41,7 @@ function getInspectionVisitEmailState(job, agencyId) {
     error: result?.error || job.error || '',
     templateKey: job.templateKey || '',
     templateName: job.templateName || '',
+    sentAt: result?.sentAt || null,
   };
 }
 

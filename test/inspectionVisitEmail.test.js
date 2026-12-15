@@ -68,6 +68,7 @@ test('mail jobs use a sparse unique index for global visit-email locking', () =>
 });
 
 test('inspection email state distinguishes sent, processing, resumable failure, and uncertainty', () => {
+  const sentAt = new Date('2026-11-25T18:00:00.000Z');
   assert.equal(getInspectionVisitEmailState(null, 'agency-1').status, 'pending');
   assert.equal(getInspectionVisitEmailState({
     _id: 'job-1',
@@ -78,8 +79,14 @@ test('inspection email state distinguishes sent, processing, resumable failure, 
     _id: 'job-1',
     status: 'completed',
     templateName: 'Aviso de recorrido mensual',
-    results: [{ agencyId: 'agency-1', status: 'sent' }],
+    results: [{ agencyId: 'agency-1', status: 'sent', sentAt }],
   }, 'agency-1').status, 'sent');
+  assert.equal(getInspectionVisitEmailState({
+    _id: 'job-1',
+    status: 'completed',
+    templateName: 'Aviso de recorrido mensual',
+    results: [{ agencyId: 'agency-1', status: 'sent', sentAt }],
+  }, 'agency-1').sentAt, sentAt);
   assert.equal(getInspectionVisitEmailState({
     _id: 'job-1',
     status: 'completed',

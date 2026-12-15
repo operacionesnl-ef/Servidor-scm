@@ -5,6 +5,7 @@ const Agency = require('../models/Agency');
 const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
 const CalendarEvent = require('../models/CalendarEvent');
 const MailJob = require('../models/MailJob');
+const MailLog = require('../models/Maillog');
 const User = require('../models/User');
 const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
@@ -23,6 +24,7 @@ const {
 } = require('../utils/inspectionVisitEmail');
 
 const AUTHORIZATION_STATUSES = new Set(['pending', 'authorized', 'unauthorized']);
+const ROUTE_EMAIL_HISTORY_TEMPLATE = 'Recorrido Mensual de Seguridad';
 
 function validationFailure(res, errors) {
   return res.status(400).json({ success: false, message: 'Validation failed', errors });
@@ -176,30 +178,116 @@ async function getMonthlyInspectionOverview(req, res, next) {
       return [{ agencyId: agency._id, key }];
     });
     const visitKeys = visits.map((visit) => visit.key);
-    const mailJobs = visitKeys.length
-      ? await MailJob.find({
-        $or: [
-          { inspectionVisitKey: { $in: visitKeys } },
-          { 'recipients.inspectionVisitKey': { $in: visitKeys } },
-        ],
-      }).select('_id status results error templateKey templateName inspectionVisitKey inspectionVisit.agencyId recipients.agencyId recipients.inspectionVisitKey').lean()
+    const year = Number(req.params.period.slice(0, 4));
+    const month = Number(req.params.period.slice(5, 7));
+    const visitEmailJobFilters = [
+      ...(visitKeys.length ? [
+        { inspectionVisitKey: { $in: visitKeys } },
+        { 'recipients.inspectionVisitKey': { $in: visitKeys } },
+      ] : []),
+      ...(agencyIds.length ? [
+        {
+          year,
+          month,
+          'inspectionVisit.agencyId': { $in: agencyIds },
+          'inspectionVisit.period': req.params.period,
+        },
+        {
+          year,
+          month,
+          recipients: {
+            $elemMatch: {
+              'inspectionVisit.agencyId': { $in: agencyIds },
+              'inspectionVisit.period': req.params.period,
+            },
+          },
+        },
+        { year, month, inspectionVisitKey: { $exists: true, $ne: '' } },
+        {
+          year,
+          month,
+          recipients: { $elemMatch: { inspectionVisitKey: { $exists: true, $ne: '' } } },
+        },
+      ] : []),
+    ];
+    const mailJobs = visitEmailJobFilters.length
+      ? await MailJob.find({ $or: visitEmailJobFilters })
+        .select('_id status results error templateKey templateName inspectionVisitKey inspectionVisit.agencyId inspectionVisit.period recipients.agencyId recipients.inspectionVisit.agencyId recipients.inspectionVisit.period recipients.inspectionVisitKey year month createdAt updatedAt')
+        .lean()
       : [];
     const mailJobByVisitKey = new Map();
+    const periodVisitEmailByAgency = new Map();
+    const recordSentVisitEmail = (agencyId, job, result) => {
+      if (!agencyId || result?.status !== 'sent') return;
+      const key = String(agencyId);
+      const sentAt = result.sentAt || job.updatedAt || job.createdAt || null;
+      const previous = periodVisitEmailByAgency.get(key);
+      const timestampIsApproximate = !result.sentAt;
+      if (previous && (
+        (!previous.timestampIsApproximate && timestampIsApproximate)
+        || (previous.timestampIsApproximate === timestampIsApproximate
+          && new Date(previous.sentAt || 0).getTime() > new Date(sentAt || 0).getTime())
+      )) return;
+      periodVisitEmailByAgency.set(key, {
+        templateKey: job.templateKey || '',
+        templateName: job.templateName || '',
+        sentAt,
+        timestampIsApproximate,
+      });
+    };
     for (const job of mailJobs) {
       if (job.inspectionVisitKey) {
+        const [keyAgencyId, visitPeriod] = job.inspectionVisitKey.split(':');
+        const agencyId = job.inspectionVisit?.agencyId || keyAgencyId;
         const result = (job.results || []).find((item) => (
-          String(item.agencyId) === String(job.inspectionVisit?.agencyId)
+          String(item.agencyId) === String(agencyId)
         ));
         mailJobByVisitKey.set(job.inspectionVisitKey, { ...job, results: result ? [result] : [] });
+        if (visitPeriod === req.params.period) recordSentVisitEmail(agencyId, job, result);
+      }
+      if (job.inspectionVisit?.period === req.params.period) {
+        const result = (job.results || []).find((item) => (
+          String(item.agencyId) === String(job.inspectionVisit.agencyId)
+        ));
+        recordSentVisitEmail(job.inspectionVisit.agencyId, job, result);
       }
       for (const recipient of job.recipients || []) {
-        if (!recipient.inspectionVisitKey) continue;
         const result = (job.results || []).find((item) => (
           String(item.agencyId) === String(recipient.agencyId)
         ));
-        mailJobByVisitKey.set(
-          recipient.inspectionVisitKey,
-          { ...job, results: result ? [result] : [] },
+        if (recipient.inspectionVisitKey) {
+          mailJobByVisitKey.set(
+            recipient.inspectionVisitKey,
+            { ...job, results: result ? [result] : [] },
+          );
+          const [agencyId, visitPeriod] = recipient.inspectionVisitKey.split(':');
+          if (visitPeriod === req.params.period) recordSentVisitEmail(agencyId, job, result);
+        }
+        if (recipient.inspectionVisit?.period === req.params.period) {
+          recordSentVisitEmail(recipient.inspectionVisit.agencyId || recipient.agencyId, job, result);
+        }
+      }
+    }
+    const routeMailLogs = agencyIds.length
+      ? await MailLog.find({
+        year,
+        month,
+        templateName: ROUTE_EMAIL_HISTORY_TEMPLATE,
+        recipients: {
+          $elemMatch: {
+            agencyId: { $in: agencyIds },
+            status: 'sent',
+          },
+        },
+      }).select('templateKey templateName recipients.agencyId recipients.status recipients.sentAt createdAt updatedAt').lean()
+      : [];
+    for (const log of routeMailLogs) {
+      for (const recipient of log.recipients || []) {
+        if (recipient.status !== 'sent') continue;
+        recordSentVisitEmail(
+          recipient.agencyId,
+          log,
+          { status: 'sent', sentAt: recipient.sentAt },
         );
       }
     }
@@ -234,6 +322,7 @@ async function getMonthlyInspectionOverview(req, res, next) {
           visitStartAt: linkedEvent?.startAt || null,
           visitEndAt: linkedEvent?.endAt || null,
           consultantName: consultantNameById.get(String(agency.consultantId || '')) || '',
+          periodVisitEmail: periodVisitEmailByAgency.get(String(agency._id)) || null,
           visitEmail: visitIsScheduled
             ? getInspectionVisitEmailState(mailJobByVisitKey.get(visitEmailKey), agency._id)
             : getInspectionVisitEmailState(null, agency._id),
@@ -495,7 +584,14 @@ async function scheduleMonthlyVisit(req, res, next) {
     }
 
     // ── Datos del evento a crear o actualizar ────────────────────────────
-    const isRescheduling = Boolean(record.calendarEventId);
+    const previousVisit = record.calendarEventId
+      ? await CalendarEvent.findOne({
+        _id: record.calendarEventId,
+        agencyId: agency._id,
+        type: 'agency_visit',
+      }).select('_id startAt endAt').lean()
+      : null;
+    const isRescheduling = Boolean(previousVisit);
     const eventData = {
       title: `Visita: ${agency.nombre}`,
       type: 'agency_visit',
@@ -634,6 +730,22 @@ async function scheduleMonthlyVisit(req, res, next) {
       });
     }
 
+    const visitDateChanges = previousVisit
+      ? [
+        ...(previousVisit.startAt.getTime() !== event.startAt.getTime() ? [{
+          field: 'startAt',
+          label: 'Fecha y hora de inicio',
+          from: previousVisit.startAt,
+          to: event.startAt,
+        }] : []),
+        ...(previousVisit.endAt.getTime() !== event.endAt.getTime() ? [{
+          field: 'endAt',
+          label: 'Fecha y hora de término',
+          from: previousVisit.endAt,
+          to: event.endAt,
+        }] : []),
+      ]
+      : [];
     await recordAgencyHistory({
       agencyId: agency._id,
       actor: req.user,
@@ -645,6 +757,7 @@ async function scheduleMonthlyVisit(req, res, next) {
         period: req.params.period,
         startAt: event.startAt,
         endAt: event.endAt,
+        changes: visitDateChanges,
       },
     });
 

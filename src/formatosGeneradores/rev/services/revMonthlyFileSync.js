@@ -1,6 +1,7 @@
 'use strict';
 
 const AgencyMonthlyFiles = require('../../../models/AgencyMonthlyFiles');
+const { recordGeneratedAgencyFile } = require('../../../services/agencyHistory');
 const { hasIndependentDriveFile } = require('../../../utils/monthlyFileSources');
 const { buildDownloadFileName, TEMPLATE_VERSION } = require('./revExcelGenerator');
 
@@ -43,11 +44,21 @@ async function syncRevReportMonthlyFile(report) {
       .map(([field, value]) => [`archivos.archivo4.${field}`, value]))
     : { 'archivos.archivo4': systemFile };
 
-  await AgencyMonthlyFiles.findOneAndUpdate(
+  const updatedRecord = await AgencyMonthlyFiles.findOneAndUpdate(
     filter,
     { $set: { ...setFields, updatedBy: report.updatedBy || report.createdBy } },
     { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
   );
+  if (updatedRecord && isCurrent && systemDriveId && currentFile?.systemDriveId !== systemDriveId) {
+    await recordGeneratedAgencyFile({
+      agencyId: report.agencyId,
+      actorId: report.updatedBy || report.createdBy,
+      fileCode: 'REV',
+      fileName: name,
+      period: filter.period,
+      reportId: report.reportId,
+    });
+  }
 }
 
 module.exports = { syncRevReportMonthlyFile };

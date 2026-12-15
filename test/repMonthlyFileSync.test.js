@@ -3,21 +3,26 @@
 const assert = require('node:assert/strict');
 const { afterEach, test } = require('node:test');
 const AgencyMonthlyFiles = require('../src/models/AgencyMonthlyFiles');
+const AgencyHistory = require('../src/models/AgencyHistory');
 const ANX = require('../src/formatosGeneradores/rep/models/ANX');
 const { syncRepReportMonthlyFile } = require('../src/formatosGeneradores/rep/services/repMonthlyFileSync');
 
 const originalMonthlyFindOne = AgencyMonthlyFiles.findOne;
 const originalFindOne = ANX.findOne;
 const originalFindOneAndUpdate = AgencyMonthlyFiles.findOneAndUpdate;
+const originalHistoryCreate = AgencyHistory.create;
 
 afterEach(() => {
   AgencyMonthlyFiles.findOne = originalMonthlyFindOne;
   ANX.findOne = originalFindOne;
   AgencyMonthlyFiles.findOneAndUpdate = originalFindOneAndUpdate;
+  AgencyHistory.create = originalHistoryCreate;
 });
 
 test('links a ready generated ANX to its monthly system slot', async () => {
   const updates = [];
+  const history = [];
+  AgencyHistory.create = async (entry) => { history.push(entry); return entry; };
   ANX.findOne = () => ({
     lean: async () => ({
       totalImagenes: 1,
@@ -52,6 +57,10 @@ test('links a ready generated ANX to its monthly system slot', async () => {
   assert.equal(updates[1][1].$set['archivos.archivo1'].generatedAnxStatus, 'ready');
   assert.equal(updates[1][1].$set['archivos.archivo1'].driveId, 'anx-drive-id');
   assert.equal(updates[1][1].$set['archivos.archivo1'].systemReportId, 'REP-123');
+  assert.equal(history[0].actorId, 'user-1');
+  assert.equal(history[0].action, 'agency_file_created');
+  assert.equal(history[0].details.fileCode, 'ANX');
+  assert.equal(history[0].details.fileName, 'ANX-FOT-TEST.pptx');
 });
 
 test('preserves a Drive REP while syncing its generated system report', async () => {
@@ -100,9 +109,13 @@ test('syncs ANX status without overwriting the REP Excel status', async () => {
       },
     }),
   });
-  AgencyMonthlyFiles.findOne = () => {
-    throw new Error('ANX-only sync must not read the REP slot');
-  };
+  AgencyMonthlyFiles.findOne = () => ({
+    select(fields) {
+      assert.equal(fields, 'archivos.archivo1');
+      return this;
+    },
+    lean: async () => ({ archivos: { archivo1: { driveId: 'anx-drive-id' } } }),
+  });
   AgencyMonthlyFiles.findOneAndUpdate = async (...args) => { updates.push(args); return {}; };
 
   await syncRepReportMonthlyFile({

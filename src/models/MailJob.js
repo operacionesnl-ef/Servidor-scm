@@ -42,6 +42,7 @@ const jobResultSchema = new mongoose.Schema({
   },
   retryable: { type: Boolean, default: false },
   gmailMessageId: String,
+  sentAt: Date,
   error: String,
   attachedFiles: {
     type: [{ code: String, driveId: String, nombre: String }],

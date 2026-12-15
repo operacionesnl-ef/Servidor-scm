@@ -11,6 +11,7 @@ const recipientResultSchema = new mongoose.Schema(
     status:     { type: String, enum: ['sent', 'failed', 'unknown', 'cancelled'], required: true },
     retryable:  { type: Boolean, default: false },
     gmailMessageId: { type: String, trim: true }, // ID devuelto por Gmail API
+    sentAt: { type: Date, default: null },
     error:      { type: String, trim: true },      // mensaje de error si status === 'failed'
     /* Archivos individuales que se adjuntaron a esta agencia */
     attachedFiles: {
