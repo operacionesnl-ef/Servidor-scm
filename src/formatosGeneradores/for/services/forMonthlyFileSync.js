@@ -1,6 +1,7 @@
 'use strict';
 
 const AgencyMonthlyFiles = require('../../../models/AgencyMonthlyFiles');
+const { recordGeneratedAgencyFile } = require('../../../services/agencyHistory');
 const { hasIndependentDriveFile } = require('../../../utils/monthlyFileSources');
 const { buildDownloadFileName, TEMPLATE_VERSION } = require('./forReportExcelGenerator');
 
@@ -45,11 +46,22 @@ async function syncForReportMonthlyFile(report) {
       .map(([field, value]) => [`archivos.archivo2.${field}`, value]))
     : { 'archivos.archivo2': file };
 
-  return AgencyMonthlyFiles.findOneAndUpdate(
+  const updatedRecord = await AgencyMonthlyFiles.findOneAndUpdate(
     { agencyId: report.agencyId, period },
     { $set: { ...setFields, updatedBy: report.updatedBy || report.createdBy } },
     { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
   );
+  if (updatedRecord && generatedExcelIsCurrent && systemDriveId && currentFile?.systemDriveId !== systemDriveId) {
+    await recordGeneratedAgencyFile({
+      agencyId: report.agencyId,
+      actorId: report.updatedBy || report.createdBy,
+      fileCode: 'FOR',
+      fileName: name,
+      period,
+      reportId: report.reportId,
+    });
+  }
+  return updatedRecord;
 }
 
 module.exports = { syncForReportMonthlyFile };

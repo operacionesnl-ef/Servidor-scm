@@ -15,6 +15,7 @@ function createResponse() {
 test('history list is scoped to the authenticated sender and returns paginated recipient results', async () => {
   const originalCount = MailLog.countDocuments;
   const originalFind = MailLog.find;
+  const sentAt = new Date('2026-09-30T11:58:00.000Z');
   const found = [{
     _id: '507f1f77bcf86cd799439011',
     sentBy: 'ana@example.com',
@@ -22,13 +23,20 @@ test('history list is scoped to the authenticated sender and returns paginated r
     templateName: 'Reporte mensual',
     asuntoResuelto: 'Reporte de septiembre',
     recipients: [
-      { agencyId: '507f1f77bcf86cd799439012', agencyName: 'Agencia Norte', correo: 'norte@example.com', status: 'sent' },
+      {
+        agencyId: '507f1f77bcf86cd799439012',
+        agencyName: 'Agencia Norte',
+        correo: 'norte@example.com',
+        status: 'sent',
+        sentAt,
+      },
       { agencyId: '507f1f77bcf86cd799439013', agencyName: 'Agencia Sur', correo: 'sur@example.com', status: 'failed', error: 'Buzón lleno' },
     ],
     totalEnviados: 1,
     totalFallidos: 1,
     batchStatus: 'completed-with-errors',
     createdAt: new Date('2026-09-30T12:00:00.000Z'),
+    updatedAt: new Date('2026-09-30T12:01:00.000Z'),
   }];
   let countFilter;
   let findFilter;
@@ -66,6 +74,7 @@ test('history list is scoped to the authenticated sender and returns paginated r
     assert.equal(findFilter.createdAt.$lt.toISOString(), '2026-10-01T00:00:00.000Z');
     assert.equal(response.body.data[0].recipientCount, 2);
     assert.equal(response.body.data[0].recipients[1].error, 'Buzón lleno');
+    assert.equal(response.body.data[0].recipients[0].sentAt, sentAt);
     assert.equal(response.body.data[0].batchStatus, 'completed-with-errors');
   } finally {
     MailLog.countDocuments = originalCount;

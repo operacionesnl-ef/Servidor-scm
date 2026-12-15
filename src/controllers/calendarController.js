@@ -743,6 +743,8 @@ async function updateCalendarEvent(req, res, next) {
     }
     const previousAgencyId = eventAgencyId(event);
     const previousTitle = event.title;
+    const previousStartAt = new Date(event.startAt);
+    const previousEndAt = new Date(event.endAt);
     const shouldSynchronizeInspection = value.authorized !== undefined
       && value.authorized !== event.authorized
       && (event.type === 'agency_visit' || value.type === 'agency_visit');
@@ -814,6 +816,20 @@ async function updateCalendarEvent(req, res, next) {
     const nextRecipientIds = new Set((nextRecipient?.consultants || []).map(({ id }) => id));
     const recipientChanged = previousRecipientIds.size !== nextRecipientIds.size
       || [...previousRecipientIds].some((id) => !nextRecipientIds.has(id));
+    const scheduleChanges = [
+      ...(previousStartAt.getTime() !== event.startAt.getTime() ? [{
+        field: 'startAt',
+        label: 'Fecha y hora de inicio',
+        from: previousStartAt,
+        to: event.startAt,
+      }] : []),
+      ...(previousEndAt.getTime() !== event.endAt.getTime() ? [{
+        field: 'endAt',
+        label: 'Fecha y hora de término',
+        from: previousEndAt,
+        to: event.endAt,
+      }] : []),
+    ];
     if (scheduleChanged && event.type === 'agency_visit') {
       await AgencyMonthlyInspection.updateOne(
         { calendarEventId: event._id },
@@ -847,7 +863,12 @@ async function updateCalendarEvent(req, res, next) {
       actor: req.user,
       action: 'calendar_event_updated',
       summary: `Se actualizó una actividad: ${event.title || previousTitle}`,
-      details: { eventId: String(event._id), type: event.type, agencyChanged: previousAgencyId !== nextAgencyId },
+      details: {
+        eventId: String(event._id),
+        type: event.type,
+        agencyChanged: previousAgencyId !== nextAgencyId,
+        changes: scheduleChanges,
+      },
     })));
     return success(res, serializeEvent(event), 'Calendar event updated');
   } catch (error) {

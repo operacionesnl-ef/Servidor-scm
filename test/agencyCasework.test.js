@@ -8,6 +8,7 @@ const AgencyMonthlyInspection = require('../src/models/AgencyMonthlyInspection')
 const AgencyMonthlyFiles = require('../src/models/AgencyMonthlyFiles');
 const AgencyNote = require('../src/models/AgencyNote');
 const MailJob = require('../src/models/MailJob');
+const MailLog = require('../src/models/Maillog');
 const AgencyPersonalization = require('../src/models/AgencyPersonalization');
 const CalendarEvent = require('../src/models/CalendarEvent');
 const SentEmail = require('../src/models/SentEmail');
@@ -681,8 +682,10 @@ test('monthly visit conflict returns the nearest available time', async () => {
 
 test('monthly visit cannot be marked complete without a linked calendar event', async () => {
   const originalFindOne = AgencyMonthlyInspection.findOne;
+  const userId = new mongoose.Types.ObjectId();
   AgencyMonthlyInspection.findOne = async () => ({
     calendarEventId: null,
+    visitStatus: 'scheduled',
   });
   try {
     const res = response();
@@ -735,6 +738,7 @@ test('monthly inspection overview flags missing calendar links and pending confi
     inspectionFind: AgencyMonthlyInspection.find,
     calendarFind: CalendarEvent.find,
     mailJobFind: MailJob.find,
+    mailLogFind: MailLog.find,
   };
   const scheduledAgencyId = new mongoose.Types.ObjectId();
   const missingEventAgencyId = new mongoose.Types.ObjectId();
@@ -742,6 +746,7 @@ test('monthly inspection overview flags missing calendar links and pending confi
   const scheduledEventId = new mongoose.Types.ObjectId();
   const missingEventId = new mongoose.Types.ObjectId();
   const completedEventId = new mongoose.Types.ObjectId();
+  const sentAt = new Date('2026-10-12T18:00:00.000Z');
   Agency.find = () => ({
     select() {
       return this;
@@ -782,8 +787,18 @@ test('monthly inspection overview flags missing calendar links and pending confi
       return this;
     },
     lean: async () => [
-      { _id: scheduledEventId, agencyId: scheduledAgencyId },
-      { _id: completedEventId, agencyId: completedAgencyId },
+      {
+        _id: scheduledEventId,
+        agencyId: scheduledAgencyId,
+        startAt: new Date('2026-10-12T18:00:00.000Z'),
+        endAt: new Date('2026-10-12T19:00:00.000Z'),
+      },
+      {
+        _id: completedEventId,
+        agencyId: completedAgencyId,
+        startAt: new Date('2026-10-13T18:00:00.000Z'),
+        endAt: new Date('2026-10-13T19:00:00.000Z'),
+      },
     ].filter((event) => query._id.$in.some((id) => id.equals(event._id))),
   });
   MailJob.find = () => ({
@@ -792,7 +807,27 @@ test('monthly inspection overview flags missing calendar links and pending confi
     },
     lean: async () => [],
   });
-
+  MailLog.find = (filter) => {
+    assert.equal(filter.year, 2026);
+    assert.equal(filter.month, 10);
+    assert.equal(filter.templateName, 'Recorrido Mensual de Seguridad');
+    return {
+      select() {
+        return this;
+      },
+      lean: async () => [{
+        _id: new mongoose.Types.ObjectId(),
+        templateKey: 'visit-monthly',
+        templateName: 'Recorrido Mensual de Seguridad',
+        recipients: [{
+          agencyId: scheduledAgencyId,
+          status: 'sent',
+        }],
+        createdAt: sentAt,
+        updatedAt: sentAt,
+      }],
+    };
+  };
   try {
     const res = response();
     await getMonthlyInspectionOverview({
@@ -808,11 +843,19 @@ test('monthly inspection overview flags missing calendar links and pending confi
       ['pending', 'scheduled', false],
       ['authorized', 'completed', true],
     ]);
+    assert.deepEqual(res.body.data.agencies[0].periodVisitEmail, {
+      templateKey: 'visit-monthly',
+      templateName: 'Recorrido Mensual de Seguridad',
+      sentAt,
+      timestampIsApproximate: true,
+    });
+    assert.equal(res.body.data.agencies[1].periodVisitEmail, null);
   } finally {
     Agency.find = originals.agencyFind;
     AgencyMonthlyInspection.find = originals.inspectionFind;
     CalendarEvent.find = originals.calendarFind;
     MailJob.find = originals.mailJobFind;
+    MailLog.find = originals.mailLogFind;
   }
 });
 

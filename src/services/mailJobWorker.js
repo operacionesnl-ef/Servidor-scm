@@ -261,6 +261,7 @@ async function recordMailLog(job) {
         : 'cancelled',
       retryable: Boolean(result.retryable),
       gmailMessageId: result.gmailMessageId,
+      sentAt: result.sentAt,
       error: result.error,
       attachedFiles: (result.attachedFiles || []).filter((file) => file.code),
     };
@@ -472,6 +473,7 @@ async function processJob(job) {
           cco: recipient.cco,
           status: 'sent',
           gmailMessageId: data.id || '',
+          sentAt: new Date(),
           attachedFiles,
         };
       } catch (error) {

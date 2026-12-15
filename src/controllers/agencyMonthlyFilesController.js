@@ -10,6 +10,12 @@ const { TEMPLATE_VERSION: REP_TEMPLATE_VERSION } = require('../formatosGenerador
 const { TEMPLATE_VERSION: REV_TEMPLATE_VERSION } = require('../formatosGeneradores/rev/services/revExcelGenerator');
 
 const FILE_FIELDS = new Set(['archivo1', 'archivo2', 'archivo3', 'archivo4']);
+const FILE_HISTORY_LABELS = {
+  archivo1: 'ANX',
+  archivo2: 'FOR',
+  archivo3: 'REP',
+  archivo4: 'REV',
+};
 const FILE_PROPERTIES = new Set([
   'nombre', 'ruta', 'driveId', 'pseudoPath', 'path', 'sizeBytes', 'mimeType', 'modifiedTime',
   'mode', 'systemReportId', 'generatedExcelStatus', 'reportRevision',
@@ -78,6 +84,28 @@ function serializeMonthlyRecord(record, agency) {
     serialized.archivos.archivo4.currentGeneratedExcelTemplateVersion = REV_TEMPLATE_VERSION;
   }
   return serialized;
+}
+
+function getFileHistoryValue(file) {
+  if (!file) return null;
+  return {
+    name: file.nombre || file.systemNombre || 'Archivo asociado',
+    identity: file.driveId || file.systemDriveId || file.systemReportId || '',
+  };
+}
+
+function getMonthlyFileHistoryChanges(previousFiles, nextFiles, period) {
+  return Object.entries(FILE_HISTORY_LABELS).flatMap(([key, code]) => {
+    const previous = getFileHistoryValue(previousFiles?.[key]);
+    const next = getFileHistoryValue(nextFiles?.[key]);
+    if (JSON.stringify(previous) === JSON.stringify(next)) return [];
+    return [{
+      field: `archivos.${key}`,
+      label: `Archivo ${code} · ${period}`,
+      from: previous ? { name: previous.name } : null,
+      to: next ? { name: next.name } : null,
+    }];
+  });
 }
 
 function validationFailure(res, errors) {
@@ -340,20 +368,23 @@ async function saveAgencyMonthlyFiles(req, res, next) {
         ...(value.carpetaBase !== undefined ? { carpetaBase: value.carpetaBase } : {}),
       });
     }
-    if (JSON.stringify(previousRecord?.archivos || {}) !== JSON.stringify(record.archivos || {})) {
+    const fileChanges = getMonthlyFileHistoryChanges(
+      previousRecord?.archivos,
+      record.archivos,
+      req.params.period,
+    );
+    if (fileChanges.length) {
+      const addedFiles = fileChanges.filter((change) => !change.from && change.to);
       await recordAgencyHistory({
         agencyId: agency._id,
         actor: req.user,
         action: 'agency_updated',
-        summary: `Se actualizaron los archivos asociados de ${req.params.period}`,
+        summary: addedFiles.length
+          ? `Se agregaron ${addedFiles.length} archivo${addedFiles.length === 1 ? '' : 's'} al expediente de ${req.params.period}`
+          : `Se actualizaron los archivos asociados de ${req.params.period}`,
         details: {
           period: req.params.period,
-          changes: [{
-            field: `archivos.${req.params.period}`,
-            label: `Archivos asociados ${req.params.period}`,
-            from: previousRecord?.archivos || {},
-            to: record.archivos || {},
-          }],
+          changes: fileChanges,
         },
       });
     }

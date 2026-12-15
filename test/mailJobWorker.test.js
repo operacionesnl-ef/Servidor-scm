@@ -3,12 +3,15 @@
 const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
 const { test } = require('node:test');
+const mongoose = require('mongoose');
+const MailLog = require('../src/models/Maillog');
 const {
   assertGmailRawMessageBytes,
   buildAttachments,
   buildRawMessageWithinLimit,
   classifySendFailure,
   getResumableRecipientIndexes,
+  recordMailLog,
   readDriveFile,
 } = require('../src/services/mailJobWorker');
 
@@ -226,4 +229,51 @@ test('continues preparing attachments when an optional Drive file cannot be read
   assert.equal(attachments.length, 1);
   assert.equal(attachments[0].code, 'FOR');
   assert.equal(attachments[0].content.toString(), 'report');
+});
+
+test('preserves the exact recipient send time in the mail history record', async () => {
+  const originals = {
+    findOne: MailLog.findOne,
+    save: MailLog.prototype.save,
+  };
+  const sentAt = new Date('2026-12-10T18:00:00.000Z');
+  const agencyId = new mongoose.Types.ObjectId().toString();
+  let savedLog;
+  MailLog.findOne = async () => null;
+  MailLog.prototype.save = async function save() {
+    savedLog = this;
+    return this;
+  };
+
+  try {
+    await recordMailLog({
+      _id: new mongoose.Types.ObjectId(),
+      ownerEmail: 'ana@example.com',
+      status: 'completed',
+      templateKey: 'visit-monthly',
+      templateName: 'Recorrido Mensual de Seguridad',
+      year: 2026,
+      month: 12,
+      subject: 'Recorrido',
+      message: 'Mensaje',
+      globalAttachments: [],
+      recipients: [{
+        agencyId,
+        agencyName: 'Agencia Norte',
+        correo: 'seguridad@example.com',
+      }],
+      results: [{
+        agencyId,
+        agencyName: 'Agencia Norte',
+        correo: 'seguridad@example.com',
+        status: 'sent',
+        sentAt,
+      }],
+    });
+
+    assert.equal(savedLog.recipients[0].sentAt.getTime(), sentAt.getTime());
+  } finally {
+    MailLog.findOne = originals.findOne;
+    MailLog.prototype.save = originals.save;
+  }
 });

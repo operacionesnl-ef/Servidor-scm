@@ -17,4 +17,24 @@ async function recordAgencyHistory({ agencyId, actor, action, summary, details =
   });
 }
 
-module.exports = { recordAgencyHistory };
+async function recordGeneratedAgencyFile({
+  agencyId,
+  actorId,
+  fileCode,
+  fileName,
+  period,
+  reportId,
+}) {
+  if (!actorId) {
+    throw new Error('Generated agency file history requires an attributed user.');
+  }
+  return recordAgencyHistory({
+    agencyId,
+    actor: { _id: actorId },
+    action: 'agency_file_created',
+    summary: `Se generó el archivo ${fileCode} de la agencia`,
+    details: { fileCode, fileName, period, reportId },
+  });
+}
+
+module.exports = { recordAgencyHistory, recordGeneratedAgencyFile };

@@ -2,6 +2,7 @@
 
 const AgencyMonthlyFiles = require('../../../models/AgencyMonthlyFiles');
 const ANX = require('../models/ANX');
+const { recordGeneratedAgencyFile } = require('../../../services/agencyHistory');
 const { buildDownloadFileName, TEMPLATE_VERSION } = require('./repExcelGenerator');
 const { hasIndependentDriveFile } = require('../../../utils/monthlyFileSources');
 
@@ -60,13 +61,25 @@ async function syncRepReportMonthlyFile(report, { syncExcel = true, syncAnx = tr
       ? Object.fromEntries(Object.entries(systemFields)
         .map(([field, value]) => [`archivos.archivo3.${field}`, value]))
       : { 'archivos.archivo3': file };
-    await AgencyMonthlyFiles.findOneAndUpdate(
+    const updatedRecord = await AgencyMonthlyFiles.findOneAndUpdate(
       fileFilter,
       { $set: { ...setFields, updatedBy: report.updatedBy || report.createdBy } },
       { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
     );
+    if (updatedRecord && isCurrent && file.systemDriveId && currentFile?.systemDriveId !== file.systemDriveId) {
+      await recordGeneratedAgencyFile({
+        agencyId: report.agencyId,
+        actorId: report.updatedBy || report.createdBy,
+        fileCode: 'REP',
+        fileName: file.nombre,
+        period,
+        reportId: report.reportId,
+      });
+    }
   }
   if (syncAnx && anxFile) {
+    const existingAnx = await AgencyMonthlyFiles.findOne(fileFilter)
+      .select('archivos.archivo1').lean();
     const anxFileFilter = {
         agencyId: report.agencyId,
         period,
@@ -77,7 +90,7 @@ async function syncRepReportMonthlyFile(report, { syncExcel = true, syncAnx = tr
         ],
         }),
     };
-    await AgencyMonthlyFiles.findOneAndUpdate(
+    const updatedAnxRecord = await AgencyMonthlyFiles.findOneAndUpdate(
       anxFileFilter,
       {
         $set: {
@@ -87,6 +100,17 @@ async function syncRepReportMonthlyFile(report, { syncExcel = true, syncAnx = tr
       },
       { new: true, runValidators: true },
     );
+    if (updatedAnxRecord && anxReady && anxFile.driveId
+      && existingAnx?.archivos?.archivo1?.driveId !== anxFile.driveId) {
+      await recordGeneratedAgencyFile({
+        agencyId: report.agencyId,
+        actorId: report.updatedBy || report.createdBy,
+        fileCode: 'ANX',
+        fileName: anxFile.nombre,
+        period,
+        reportId: report.reportId,
+      });
+    }
   } else if (syncAnx) {
     await AgencyMonthlyFiles.findOneAndUpdate(
       {
