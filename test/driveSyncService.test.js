@@ -6,6 +6,7 @@ const { test } = require('node:test');
 const DriveWatchChannel = require('../src/models/DriveWatchChannel');
 const DriveWatchState = require('../src/models/DriveWatchState');
 const AutomaticRefreshJob = require('../src/models/AutomaticRefreshJob');
+const Agency = require('../src/models/Agency');
 const {
   DRIVE_FILE_SCOPE,
   DRIVE_METADATA_READ_SCOPE,
@@ -17,6 +18,7 @@ const {
   getBusinessPeriods,
   isGoogleInvalidGrantError,
   periodIsInWindow,
+  resolveDriveContext,
   upsertAutomaticRefreshJob,
   validateDriveMetadataScope,
   validateRefreshTokenFormat,
@@ -154,6 +156,37 @@ test('does not requeue an already completed bootstrap job when the initial scan 
   } finally {
     AutomaticRefreshJob.findOne = originalFindOne;
     AutomaticRefreshJob.findOneAndUpdate = originalFindOneAndUpdate;
+  }
+});
+
+test('treats a file nested deeper than the watched depth as outside the agencies instead of failing the sync', async () => {
+  const originalFind = Agency.find;
+  Agency.find = () => ({
+    select() { return this; },
+    limit() { return this; },
+    async lean() { return []; },
+  });
+  const drive = {
+    files: {
+      async get({ fileId }) {
+        const level = Number(fileId.replace('deep-', ''));
+        return {
+          data: {
+            id: fileId,
+            name: `nivel-${level}`,
+            mimeType: 'application/vnd.google-apps.folder',
+            parents: [`deep-${level + 1}`],
+            trashed: false,
+          },
+        };
+      },
+    },
+  };
+  try {
+    const context = await resolveDriveContext(drive, ['deep-1'], 'deep-file');
+    assert.equal(context, null);
+  } finally {
+    Agency.find = originalFind;
   }
 });
 

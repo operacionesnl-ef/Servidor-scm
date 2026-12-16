@@ -546,7 +546,13 @@ async function resolveDriveContext(drive, parents, fileId = '') {
     currentId = parent.parents?.[0] || '';
   }
   if (currentId) {
-    throw new Error(`El archivo ${fileId || firstParent} excede la profundidad máxima de carpetas vigilada.`);
+    // No es un fallo del worker: el archivo no cuelga de una carpeta de agencia dentro
+    // de la profundidad admitida, así que se trata como fuera de las carpetas vigiladas.
+    // Lanzar un error aquí dejaba el cursor sin avanzar y bloqueaba toda la cola de Drive.
+    logEvent('drive_sync_folder_depth_exceeded', {
+      fileId: fileId || firstParent,
+      maxFolderDepth: MAX_FOLDER_DEPTH,
+    });
   }
   return null;
 }
@@ -956,6 +962,7 @@ module.exports = {
   BATCH_SIZE,
   CHANNEL_RENEWAL_WINDOW_MS,
   bootstrapDriveRegistry,
+  resolveDriveContext,
   ensureDriveSyncReady,
   ensureDriveWatch,
   getBusinessPeriods,

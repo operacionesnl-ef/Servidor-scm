@@ -348,67 +348,82 @@ async function updateMonthlyAuthorization(req, res, next) {
   try {
     const agency = await findAgencyOr404(req.params.id, res);
     if (!agency) return;
-    const session = await mongoose.startSession();
-    let previous;
-    let record;
-    try {
-      await session.withTransaction(async () => {
-        previous = await AgencyMonthlyInspection.findOne({
-          agencyId: req.params.id,
-          period: req.params.period,
-        }).session(session).select('authorizationStatus calendarEventId').lean();
-        const authorizationChanged = (previous?.authorizationStatus || 'pending') !== authorizationStatus;
-        const attendanceFields = authorizationChanged
-          ? authorizationStatus === 'authorized' && previous?.calendarEventId
-            ? {
-              attendanceStatus: 'pending',
-              attendanceConfirmedBy: null,
-              attendanceConfirmedAt: null,
-            }
-            : {
-              attendanceStatus: null,
-              attendanceConfirmedBy: null,
-              attendanceConfirmedAt: null,
-            }
-          : {};
-        record = await AgencyMonthlyInspection.findOneAndUpdate(
-          { agencyId: req.params.id, period: req.params.period },
-          {
-            $set: { authorizationStatus, ...attendanceFields },
-            $setOnInsert: { visitStatus: 'pending' },
-          },
-          {
-            new: true,
-            upsert: true,
-            runValidators: true,
-            setDefaultsOnInsert: true,
-            session,
-          },
-        );
-        if (record.calendarEventId) {
-          const eventUpdate = await CalendarEvent.updateOne(
-            { _id: record.calendarEventId, agencyId: agency._id, type: 'agency_visit' },
-            { $set: { authorized: authorizationStatus === 'authorized', updatedBy: req.user._id } },
-            { session },
-          );
-          if (eventUpdate.matchedCount !== 1) {
-            const syncError = new Error('The linked calendar visit could not be updated.');
-            syncError.code = 'MONTHLY_VISIT_CALENDAR_SYNC_FAILED';
-            throw syncError;
-          }
-        }
-      });
-    } catch (error) {
-      if (error.code === 'MONTHLY_VISIT_CALENDAR_SYNC_FAILED') {
+    // Sin transacciones: el mismo código debe funcionar en MongoDB standalone (desarrollo)
+    // y en replica set (Atlas/producción). La consistencia se logra con este orden:
+    // 1) validar la visita vinculada sin escribir, 2) actualizar la visita,
+    // 3) actualizar el registro mensual; si (3) falla, se restaura la visita.
+    const previous = await AgencyMonthlyInspection.findOne({
+      agencyId: req.params.id,
+      period: req.params.period,
+    }).select('authorizationStatus calendarEventId').lean();
+
+    let linkedEventPreviousAuthorized = null;
+    if (previous?.calendarEventId) {
+      const linkedEvent = await CalendarEvent.findOne({
+        _id: previous.calendarEventId,
+        agencyId: agency._id,
+        type: 'agency_visit',
+      }).select('authorized').lean();
+      if (!linkedEvent) {
         return res.status(409).json({
           success: false,
-          code: error.code,
+          code: 'MONTHLY_VISIT_CALENDAR_SYNC_FAILED',
           message: 'No se encontró la visita vinculada; no se guardó el cambio de autorización.',
         });
       }
+      linkedEventPreviousAuthorized = linkedEvent.authorized;
+      const eventUpdate = await CalendarEvent.updateOne(
+        { _id: previous.calendarEventId, agencyId: agency._id, type: 'agency_visit' },
+        { $set: { authorized: authorizationStatus === 'authorized', updatedBy: req.user._id } },
+      );
+      if (eventUpdate.matchedCount !== 1) {
+        return res.status(409).json({
+          success: false,
+          code: 'MONTHLY_VISIT_CALENDAR_SYNC_FAILED',
+          message: 'No se encontró la visita vinculada; no se guardó el cambio de autorización.',
+        });
+      }
+    }
+
+    const authorizationChanged = (previous?.authorizationStatus || 'pending') !== authorizationStatus;
+    const attendanceFields = authorizationChanged
+      ? authorizationStatus === 'authorized' && previous?.calendarEventId
+        ? {
+          attendanceStatus: 'pending',
+          attendanceConfirmedBy: null,
+          attendanceConfirmedAt: null,
+        }
+        : {
+          attendanceStatus: null,
+          attendanceConfirmedBy: null,
+          attendanceConfirmedAt: null,
+        }
+      : {};
+    let record;
+    try {
+      record = await AgencyMonthlyInspection.findOneAndUpdate(
+        { agencyId: req.params.id, period: req.params.period },
+        {
+          $set: { authorizationStatus, ...attendanceFields },
+          $setOnInsert: { visitStatus: 'pending' },
+        },
+        {
+          new: true,
+          upsert: true,
+          runValidators: true,
+          setDefaultsOnInsert: true,
+        },
+      );
+    } catch (error) {
+      if (previous?.calendarEventId && linkedEventPreviousAuthorized !== null) {
+        await CalendarEvent.updateOne(
+          { _id: previous.calendarEventId, agencyId: agency._id, type: 'agency_visit' },
+          { $set: { authorized: linkedEventPreviousAuthorized } },
+        ).catch((rollbackError) => {
+          console.error('[Calendar] No se pudo restaurar la autorización de la visita:', rollbackError.message);
+        });
+      }
       throw error;
-    } finally {
-      await session.endSession();
     }
     if ((previous?.authorizationStatus || 'pending') !== authorizationStatus) {
       await recordAgencyHistory({
