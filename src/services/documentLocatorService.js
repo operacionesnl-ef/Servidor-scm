@@ -3,6 +3,8 @@
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const MAX_DESCENDANTS = 50000;
 const MAX_DEPTH = 20;
+const DRIVE_ROOT_MANIFEST_CACHE_TTL_MS = 300000;
+const driveRootManifestCache = new Map();
 
 function escapeDriveQuery(value) {
   return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -163,7 +165,7 @@ async function scanDriveRoot(drive, {
       do {
         const { data } = await drive.files.list({
           q: `'${escapeDriveQuery(current.id)}' in parents and trashed = false`,
-          fields: 'nextPageToken,files(id,name,mimeType,size,modifiedTime,parents,trashed)',
+          fields: 'nextPageToken,files(id,name,mimeType,size,modifiedTime,version,webViewLink,parents,trashed)',
           pageSize: 1000,
           supportsAllDrives: true,
           includeItemsFromAllDrives: true,
@@ -189,6 +191,8 @@ async function scanDriveRoot(drive, {
             mimeType: child.mimeType || '',
             sizeBytes: child.size === undefined ? null : Number(child.size),
             driveModifiedTime: child.modifiedTime || null,
+            driveVersion: child.version || '',
+            webViewLink: child.webViewLink || '',
           };
           await onEntry(entry);
           counts.scannedItems += 1;
@@ -229,6 +233,101 @@ async function scanDriveRoot(drive, {
   }
   await onProgress?.(counts);
   return counts;
+}
+
+async function getDriveRootManifest(drive, rootFolderId, { forceRefresh = false } = {}) {
+  if (!drive || !rootFolderId) {
+    throw new TypeError('Se requieren cliente de Google Drive e ID de carpeta raíz.');
+  }
+
+  const cached = driveRootManifestCache.get(rootFolderId);
+  if (!forceRefresh && cached) {
+    if (cached.promise) return cached.promise;
+    if (cached.expiresAt > Date.now()) return cached.manifest;
+  }
+
+  for (const [cachedRootId, entry] of driveRootManifestCache) {
+    if (!entry.promise && entry.expiresAt <= Date.now()) driveRootManifestCache.delete(cachedRootId);
+  }
+
+  const cacheEntry = { expiresAt: 0, manifest: null, promise: null };
+  cacheEntry.promise = (async () => {
+    const entries = [];
+    const summary = await scanDriveRoot(drive, {
+      rootType: 'pdfSoporte',
+      rootFolderId,
+      onEntry: async (entry) => entries.push(entry),
+    });
+    const folderPaths = new Map(
+      entries
+        .filter((entry) => entry.itemType === 'folder')
+        .map((entry) => [entry.driveId, `${entry.path.replace(/\/+$/, '')}/`]),
+    );
+    const parentFolderIds = new Set(
+      entries.map((entry) => entry.parentFolderId).filter(Boolean),
+    );
+    const items = entries
+      .filter((entry) => ['folder', 'file'].includes(entry.itemType))
+      .map((entry) => {
+        const isFolder = entry.itemType === 'folder';
+        const path = isFolder
+          ? folderPaths.get(entry.driveId)
+          : entry.path;
+        const item = {
+          key: entry.driveId,
+          kind: isFolder ? 'folder' : 'file',
+          name: entry.name,
+          path,
+          parentPath: folderPaths.get(entry.parentFolderId) || '',
+          contentType: entry.mimeType || '',
+          updatedAt: entry.driveModifiedTime || null,
+          metadata: {
+            driveId: entry.driveId,
+            parentFolderId: entry.parentFolderId || '',
+            mimeType: entry.mimeType || '',
+            webViewLink: entry.webViewLink || '',
+            driveVersion: entry.driveVersion || '',
+          },
+        };
+        if (isFolder) item.hasChildren = parentFolderIds.has(entry.driveId);
+        else if (entry.sizeBytes !== null) item.size = entry.sizeBytes;
+        if (entry.webViewLink) item.url = entry.webViewLink;
+        return item;
+      });
+    const rootEntry = entries.find((entry) => entry.driveId === rootFolderId);
+    if (!rootEntry) throw new Error('Google Drive no devolvió la carpeta raíz configurada.');
+
+    return {
+      root: {
+        id: rootEntry.driveId,
+        name: rootEntry.name,
+        path: folderPaths.get(rootEntry.driveId),
+        updatedAt: rootEntry.driveModifiedTime || null,
+      },
+      items,
+      summary,
+      issues: entries
+        .filter((entry) => entry.itemType === 'error')
+        .map((entry) => ({ path: entry.path, message: entry.issue })),
+      generatedAt: new Date().toISOString(),
+    };
+  })();
+  driveRootManifestCache.set(rootFolderId, cacheEntry);
+
+  try {
+    const manifest = await cacheEntry.promise;
+    if (driveRootManifestCache.get(rootFolderId) === cacheEntry) {
+      cacheEntry.manifest = manifest;
+      cacheEntry.expiresAt = Date.now() + DRIVE_ROOT_MANIFEST_CACHE_TTL_MS;
+      cacheEntry.promise = null;
+    }
+    return manifest;
+  } catch (error) {
+    if (driveRootManifestCache.get(rootFolderId) === cacheEntry) {
+      driveRootManifestCache.delete(rootFolderId);
+    }
+    throw error;
+  }
 }
 
 async function getDriveFolderPathWithinRoot(drive, folderId, rootFolderId) {
@@ -274,6 +373,7 @@ module.exports = {
   MAX_DEPTH,
   MAX_DESCENDANTS,
   buildAgencyFolderMatches,
+  getDriveRootManifest,
   getDriveFolderPathWithinRoot,
   normalizeAgencyName,
   scanDriveRoot,

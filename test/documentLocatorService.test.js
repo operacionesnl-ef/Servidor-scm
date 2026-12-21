@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
   buildAgencyFolderMatches,
+  getDriveRootManifest,
   getDriveFolderPathWithinRoot,
   normalizeAgencyName,
   scanDriveRoot,
@@ -114,6 +115,77 @@ test('scans a paginated Drive tree and reports relative paths and complete metad
   assert.equal(requests[0].includeItemsFromAllDrives, true);
   assert.equal(requests.some((request) => request.pageToken === 'next'), true);
   assert.equal(progress[progress.length - 1].scannedItems, 5);
+});
+
+test('builds a flat Drive manifest and reuses it until an explicit refresh', async () => {
+  let driveRequests = 0;
+  const createDrive = () => ({
+    files: {
+      async get({ fileId }) {
+        driveRequests += 1;
+        return {
+          data: {
+            id: fileId,
+            name: 'SOPORTE (REMISION)',
+            mimeType: 'application/vnd.google-apps.folder',
+          },
+        };
+      },
+      async list({ q }) {
+        driveRequests += 1;
+        if (q.includes("'manifest-root'")) {
+          return {
+            data: {
+              files: [{
+                id: 'manifest-year',
+                name: '2026',
+                mimeType: 'application/vnd.google-apps.folder',
+                parents: ['manifest-root'],
+              }],
+            },
+          };
+        }
+        return {
+          data: {
+            files: [{
+              id: 'manifest-pdf',
+              name: 'manifiesto.pdf',
+              mimeType: 'application/pdf',
+              size: '128',
+              modifiedTime: '2026-10-12T12:00:00Z',
+              webViewLink: 'https://drive.google.com/file/d/manifest-pdf/view',
+              parents: ['manifest-year'],
+            }],
+          },
+        };
+      },
+    },
+  });
+
+  const first = await getDriveRootManifest(createDrive(), 'manifest-root');
+  const callsAfterFirstScan = driveRequests;
+  const cached = await getDriveRootManifest(createDrive(), 'manifest-root');
+
+  assert.equal(first, cached);
+  assert.equal(driveRequests, callsAfterFirstScan);
+  assert.deepEqual(first.root, {
+    id: 'manifest-root',
+    name: 'SOPORTE (REMISION)',
+    path: 'SOPORTE (REMISION)/',
+    updatedAt: null,
+  });
+  assert.deepEqual(first.items.map(({ kind, path, parentPath }) => ({ kind, path, parentPath })), [
+    { kind: 'folder', path: 'SOPORTE (REMISION)/', parentPath: '' },
+    { kind: 'folder', path: 'SOPORTE (REMISION)/2026/', parentPath: 'SOPORTE (REMISION)/' },
+    { kind: 'file', path: 'SOPORTE (REMISION)/2026/manifiesto.pdf', parentPath: 'SOPORTE (REMISION)/2026/' },
+  ]);
+  assert.equal(first.items[1].hasChildren, true);
+  assert.equal(first.items[2].size, 128);
+  assert.equal(first.items[2].url, 'https://drive.google.com/file/d/manifest-pdf/view');
+
+  const refreshed = await getDriveRootManifest(createDrive(), 'manifest-root', { forceRefresh: true });
+  assert.notEqual(refreshed, first);
+  assert.ok(driveRequests > callsAfterFirstScan);
 });
 
 test('validates manually assigned folders against their configured Drive root', async () => {

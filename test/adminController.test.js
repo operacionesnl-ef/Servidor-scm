@@ -3,13 +3,17 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const mongoose = require('mongoose');
+const RmeAutoRun = require('../src/formatosGeneradores/models/RmeAutoRun');
+const RmeAutoSettings = require('../src/formatosGeneradores/models/RmeAutoSettings');
 const Agency = require('../src/models/Agency');
 const AgencyHistory = require('../src/models/AgencyHistory');
 const MailLog = require('../src/models/Maillog');
 const User = require('../src/models/User');
 const AuthSession = require('../src/models/AuthSession');
+const GenerationJob = require('../src/formatosGeneradores/models/GenerationJob');
 const {
   getDashboard,
+  getGenerationJobs,
   getSystemMetrics,
   exportCollection,
   exportFullDatabase,
@@ -283,4 +287,52 @@ test('JSON exports never include authentication session token hashes', async () 
   } finally {
     AuthSession.collection.find = originalFind;
   }
+});
+
+test('generation jobs report worker state, counts per type and RME jobs with their agency', async (t) => {
+  const agencyId = '64b000000000000000000001';
+  let jobFilter;
+  t.mock.method(GenerationJob, 'aggregate', async () => [
+    { _id: { type: 'RME', status: 'queued' }, count: 2, oldestQueuedAt: new Date('2026-03-01'), lastFinishedAt: null },
+    { _id: { type: 'RME', status: 'ready' }, count: 5, oldestQueuedAt: null, lastFinishedAt: new Date('2026-03-02') },
+    { _id: { type: 'REV', status: 'failed' }, count: 1, oldestQueuedAt: null, lastFinishedAt: new Date('2026-03-03') },
+  ]);
+  t.mock.method(GenerationJob, 'find', (filter) => {
+    jobFilter = filter;
+    return {
+      sort: () => ({
+        limit: () => ({
+          lean: async () => [{
+            _id: 'job-1',
+            type: 'RME',
+            entityId: agencyId,
+            reportId: `rme:${agencyId}:2026`,
+            revision: 2026,
+            status: 'ready',
+            step: 'completed',
+            attempts: 1,
+            result: { status: 'created', appendedRows: 11, createdMonths: [1, 2, 3], plan: { big: true } },
+          }],
+        }),
+      }),
+    };
+  });
+  t.mock.method(Agency, 'find', () => ({
+    select: () => ({ lean: async () => [{ _id: agencyId, nombre: 'HONDA Nuevo Laredo' }] }),
+  }));
+  t.mock.method(RmeAutoSettings, 'findById', () => ({ lean: async () => null }));
+  t.mock.method(RmeAutoRun, 'findOne', () => ({ sort: () => ({ lean: async () => null }) }));
+  const res = createResponse();
+  await getGenerationJobs({ query: { type: 'rme', limit: '5' } }, res, assert.ifError);
+
+  assert.deepEqual(jobFilter, { type: 'RME' });
+  assert.equal(typeof res.body.queue.running, 'boolean');
+  assert.equal(typeof res.body.queue.paused, 'boolean');
+  const rme = res.body.summary.find((item) => item.type === 'RME');
+  assert.equal(rme.queued, 2);
+  assert.equal(rme.ready, 5);
+  assert.deepEqual(res.body.summary.map((item) => item.type), ['REV', 'RME']);
+  assert.equal(res.body.jobs[0].agencyName, 'HONDA Nuevo Laredo');
+  assert.equal(res.body.jobs[0].year, 2026);
+  assert.deepEqual(res.body.jobs[0].result, { status: 'created', appendedRows: 11, createdMonths: [1, 2, 3] });
 });

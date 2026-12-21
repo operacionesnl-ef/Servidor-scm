@@ -3,15 +3,21 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { test } = require('node:test');
+const Agency = require('../src/models/Agency');
+const DriveFileSyncEvent = require('../src/models/DriveFileSyncEvent');
+const DriveFileSyncRegistry = require('../src/models/DriveFileSyncRegistry');
+const DriveFolderRegistry = require('../src/models/DriveFolderRegistry');
 const DriveWatchChannel = require('../src/models/DriveWatchChannel');
 const DriveWatchState = require('../src/models/DriveWatchState');
 const AutomaticRefreshJob = require('../src/models/AutomaticRefreshJob');
 const {
+  DRIVE_FULL_ACCESS_SCOPE,
   DRIVE_FILE_SCOPE,
   DRIVE_METADATA_READ_SCOPE,
   DRIVE_OAUTH_SCOPES,
   getGoogleDriveOAuthConfig,
 } = require('../src/config/googleDrive');
+const { processPendingChanges, resolveDriveContext } = require('../src/services/driveSyncService');
 const {
   bootstrapDriveRegistry,
   getBusinessPeriods,
@@ -72,7 +78,7 @@ test('requires a public HTTPS webhook URL', () => {
   assert.throws(() => validateWebhookUrl('not-a-url'), /URL HTTPS válida/);
 });
 
-test('preserves the legacy refresh-token variable and requests metadata-read access', () => {
+test('preserves the legacy refresh-token variable and requests required Drive access', () => {
   const previous = {
     oauth: process.env.GOOGLE_OAUTH_REFRESH_TOKEN,
     legacy: process.env.GOOGLE_DRIVE_REFRESH_TOKEN,
@@ -81,7 +87,7 @@ test('preserves the legacy refresh-token variable and requests metadata-read acc
   process.env.GOOGLE_DRIVE_REFRESH_TOKEN = 'legacy-refresh-token';
   try {
     assert.equal(getGoogleDriveOAuthConfig().refreshToken, 'legacy-refresh-token');
-    assert.deepEqual(DRIVE_OAUTH_SCOPES, [DRIVE_FILE_SCOPE, DRIVE_METADATA_READ_SCOPE]);
+    assert.deepEqual(DRIVE_OAUTH_SCOPES, [DRIVE_FULL_ACCESS_SCOPE]);
   } finally {
     if (previous.oauth === undefined) delete process.env.GOOGLE_OAUTH_REFRESH_TOKEN;
     else process.env.GOOGLE_OAUTH_REFRESH_TOKEN = previous.oauth;
@@ -110,11 +116,12 @@ test('prefers the canonical refresh-token variable when both environment values 
 });
 
 test('requires metadata-read scope on the server refresh token', () => {
+  assert.doesNotThrow(() => validateDriveMetadataScope([DRIVE_FULL_ACCESS_SCOPE]));
   assert.doesNotThrow(() => validateDriveMetadataScope([DRIVE_METADATA_READ_SCOPE]));
   assert.throws(
     () => validateDriveMetadataScope([DRIVE_FILE_SCOPE], 'GOOGLE_DRIVE_REFRESH_TOKEN'),
     (error) => error.code === 403
-      && /drive\.metadata\.readonly/.test(error.message)
+      && /lectura a metadatos de Drive/.test(error.message)
       && /GOOGLE_DRIVE_REFRESH_TOKEN/.test(error.message),
   );
 });
@@ -125,6 +132,135 @@ test('rejects whitespace in a refresh token before contacting Google', () => {
     () => validateRefreshTokenFormat('token with-space', 'GOOGLE_OAUTH_REFRESH_TOKEN'),
     (error) => error.code === 403 && /contiene espacios\/saltos/.test(error.message),
   );
+});
+
+test('resolves only configured roots and registered descendants without walking to ancestors', async () => {
+  const originalAgencyFind = Agency.find;
+  const originalFolderFindOne = DriveFolderRegistry.findOne;
+  const rootAgency = { _id: 'agency-id' };
+  const folderQueries = [];
+  Agency.find = (filter) => ({
+    select() { return this; },
+    limit() { return this; },
+    async lean() {
+      return filter['archivos.carpetaPrincipal'] === 'configured-root' ? [rootAgency] : [];
+    },
+  });
+  DriveFolderRegistry.findOne = (filter) => {
+    folderQueries.push(filter);
+    return {
+      async lean() {
+        return filter.folderId === 'registered-child'
+          ? {
+            agencyId: 'agency-id',
+            rootFolderId: 'configured-root',
+            ancestorFolderIds: ['configured-root', 'registered-child'],
+            folderPath: ['Child'],
+          }
+          : null;
+      },
+    };
+  };
+  const drive = {
+    files: {
+      get: async () => {
+        throw new Error('The context resolver must not fetch ancestor folders.');
+      },
+    },
+  };
+  try {
+    assert.deepEqual(await resolveDriveContext(['configured-root']), {
+      agencyId: 'agency-id',
+      rootFolderId: 'configured-root',
+      ancestorFolderIds: ['configured-root'],
+      folderPath: [],
+    });
+    assert.deepEqual(await resolveDriveContext(['registered-child']), {
+      agencyId: 'agency-id',
+      rootFolderId: 'configured-root',
+      ancestorFolderIds: ['configured-root', 'registered-child'],
+      folderPath: ['Child'],
+    });
+    assert.equal(await resolveDriveContext(['unrelated-folder']), null);
+    assert.deepEqual(folderQueries, [
+      { folderId: 'registered-child', isActive: true },
+      { folderId: 'unrelated-folder', isActive: true },
+    ]);
+  } finally {
+    Agency.find = originalAgencyFind;
+    DriveFolderRegistry.findOne = originalFolderFindOne;
+  }
+});
+
+test('ignores account changes outside configured roots without registering them', async () => {
+  const originals = {
+    agencyFind: Agency.find,
+    stateFindOneAndUpdate: DriveWatchState.findOneAndUpdate,
+    stateUpdateOne: DriveWatchState.updateOne,
+    fileFindOne: DriveFileSyncRegistry.findOne,
+    fileUpdateOne: DriveFileSyncRegistry.updateOne,
+    folderFindOne: DriveFolderRegistry.findOne,
+    eventFindOneAndUpdate: DriveFileSyncEvent.findOneAndUpdate,
+  };
+  const state = { pageToken: 'cursor-1', notificationCount: 0 };
+  const agencyQueries = [];
+  DriveWatchState.findOneAndUpdate = async () => state;
+  DriveWatchState.updateOne = async () => ({ matchedCount: 1 });
+  DriveFileSyncRegistry.findOne = () => ({ lean: async () => null });
+  DriveFileSyncRegistry.updateOne = async () => {
+    throw new Error('An out-of-scope file must not be registered.');
+  };
+  DriveFolderRegistry.findOne = () => ({ lean: async () => null });
+  DriveFileSyncEvent.findOneAndUpdate = async () => {
+    throw new Error('An out-of-scope change must not be recorded.');
+  };
+  Agency.find = (filter) => {
+    agencyQueries.push(filter);
+    return {
+      select() { return this; },
+      limit() { return this; },
+      lean: async () => [],
+    };
+  };
+  let ancestorFetches = 0;
+  const drive = {
+    changes: {
+      list: async () => ({
+        data: {
+          changes: [{
+            fileId: 'unrelated-file',
+            file: {
+              id: 'unrelated-file',
+              name: 'outside.pdf',
+              mimeType: 'application/pdf',
+              parents: ['unrelated-folder'],
+            },
+          }],
+          newStartPageToken: 'cursor-2',
+        },
+      }),
+    },
+    files: {
+      get: async () => {
+        ancestorFetches += 1;
+        throw new Error('The worker must not walk outside the configured folder tree.');
+      },
+    },
+  };
+  try {
+    const result = await processPendingChanges(drive);
+    assert.deepEqual(result, { totalChanges: 1, resynchronized: false });
+    assert.deepEqual(agencyQueries, [{ 'archivos.carpetaPrincipal': 'unrelated-folder' }]);
+    assert.equal(ancestorFetches, 0);
+  } finally {
+    Agency.find = originals.agencyFind;
+    DriveWatchState.findOneAndUpdate = originals.stateFindOneAndUpdate;
+    DriveWatchState.updateOne = originals.stateUpdateOne;
+    DriveFileSyncRegistry.findOne = originals.fileFindOne;
+    DriveFileSyncRegistry.updateOne = originals.fileUpdateOne;
+    DriveFolderRegistry.findOne = originals.folderFindOne;
+    DriveFileSyncEvent.findOneAndUpdate = originals.eventFindOneAndUpdate;
+  }
 });
 
 test('treats Google invalid_grant responses as authorization failures', () => {

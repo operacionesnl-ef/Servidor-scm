@@ -24,10 +24,13 @@ const generationJobSchema = new mongoose.Schema({
   startedAt: { type: Date, default: null },
   finishedAt: { type: Date, default: null },
   error: { type: String, maxlength: 1000, default: '' },
+  payload: { type: mongoose.Schema.Types.Mixed, default: null },
+  result: { type: mongoose.Schema.Types.Mixed, default: null },
   events: { type: [generationEventSchema], default: [] },
 }, { timestamps: true, versionKey: false });
 
 generationJobSchema.index({ status: 1, queuedAt: 1 });
 generationJobSchema.index({ reportId: 1, revision: 1, type: 1 });
+generationJobSchema.index({ type: 1, entityId: 1, updatedAt: -1 });
 
 module.exports = mongoose.model('GenerationJob', generationJobSchema);

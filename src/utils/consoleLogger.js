@@ -23,6 +23,11 @@ const EVENT_LABELS = {
   agency_refresh_finished: 'Archivos de agencias actualizados',
   activity_log_failed: 'No se pudo guardar el registro de actividad',
   event_store_failed: 'No se pudo guardar el evento',
+  document_search_started: 'Búsqueda documental iniciada',
+  document_search_root_started: 'Recuperando archivos de Drive',
+  document_search_progress: 'Avance de recuperación documental',
+  document_search_retrieval_finished: 'Recuperación documental terminada',
+  document_search_preview_error: 'Falló la vista previa documental',
   job_finished: 'Envío terminado',
   job_queued: 'Envío en cola',
   job_recovered: 'Envío recuperado',
@@ -99,7 +104,15 @@ function formatEvent(event, details = {}, colorEnabled = supportsColor()) {
   if (details.deleted !== undefined) fields.push(`eliminados: ${details.deleted}`);
   if (details.port !== undefined) fields.push(`puerto: ${details.port}`);
   if (details.pid !== undefined) fields.push(`PID: ${details.pid}`);
-  if (details.jobId || details.j) fields.push(`trabajo: ${terminalText(details.jobId || details.j)}`);
+  if (details.jobId || details.j || details.runId) {
+    fields.push(`trabajo: ${terminalText(details.jobId || details.j || details.runId)}`);
+  }
+  if (details.rootType) fields.push(`raíz: ${terminalText(details.rootType)}`);
+  if (details.scannedItems !== undefined) fields.push(`elementos: ${details.scannedItems}`);
+  if (details.files !== undefined) fields.push(`archivos: ${details.files}`);
+  if (details.folders !== undefined) fields.push(`carpetas: ${details.folders}`);
+  if (details.errors !== undefined) fields.push(`incidencias: ${details.errors}`);
+  if (details.truncated) fields.push('límite alcanzado');
   if (details.ownerEmail) fields.push(`usuario: ${terminalText(details.ownerEmail)}`);
   if (details.agency) fields.push(`agencia: ${terminalText(details.agency)}`);
   if (details.error || details.message) fields.push(`detalle: ${terminalText(details.error || details.message)}`);

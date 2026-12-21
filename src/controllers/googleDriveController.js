@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const { google } = require('googleapis');
 const {
-  DRIVE_METADATA_READ_SCOPE,
+  DRIVE_FULL_ACCESS_SCOPE,
   DRIVE_OAUTH_SCOPES,
   createGoogleDriveOAuthClient,
   getGoogleDriveOAuthConfig,
@@ -80,10 +80,14 @@ async function completeGoogleDriveAuthorization(req, res, next) {
       return res.status(502).json({ message: 'Google no devolvió un access token para comprobar los permisos.' });
     }
     const tokenInfo = await oauthClient.getTokenInfo(tokens.access_token);
-    if (!(tokenInfo.scopes || []).includes(DRIVE_METADATA_READ_SCOPE)) {
+    const grantedScopes = tokenInfo.scopes || [];
+    const requiredScopes = [DRIVE_FULL_ACCESS_SCOPE];
+    const missingScopes = requiredScopes.filter((scope) => !grantedScopes.includes(scope));
+    if (missingScopes.length) {
       return res.status(403).json({
-        message: 'Google no concedió drive.metadata.readonly. Vuelve a autorizar Drive y acepta los permisos solicitados.',
-        grantedScopes: tokenInfo.scopes || [],
+        message: 'Google no concedió el permiso de lectura y escritura requerido para Drive. Vuelve a autorizar y acepta el acceso completo a Drive.',
+        missingScopes,
+        grantedScopes,
       });
     }
     const { rootFolderName } = config;
@@ -96,7 +100,7 @@ async function completeGoogleDriveAuthorization(req, res, next) {
         GOOGLE_OAUTH_REFRESH_TOKEN: tokens.refresh_token,
         GOOGLE_DRIVE_ROOT_FOLDER_ID: rootFolder.id,
       },
-      grantedScopes: tokenInfo.scopes,
+      grantedScopes,
       folder: { name: rootFolder.name },
     });
   } catch (error) {

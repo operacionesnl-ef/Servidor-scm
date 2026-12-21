@@ -2,9 +2,11 @@
 
 const { google } = require('googleapis');
 
+const DRIVE_FULL_ACCESS_SCOPE = 'https://www.googleapis.com/auth/drive';
 const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const DRIVE_METADATA_READ_SCOPE = 'https://www.googleapis.com/auth/drive.metadata.readonly';
-const DRIVE_OAUTH_SCOPES = [DRIVE_FILE_SCOPE, DRIVE_METADATA_READ_SCOPE];
+const DRIVE_READ_ONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+const DRIVE_OAUTH_SCOPES = [DRIVE_FULL_ACCESS_SCOPE];
 
 function getGoogleDriveOAuthConfig() {
   const {
@@ -51,9 +53,11 @@ function createGoogleDriveClient(config = getGoogleDriveOAuthConfig()) {
 }
 
 module.exports = {
+  DRIVE_FULL_ACCESS_SCOPE,
   DRIVE_FILE_SCOPE,
   DRIVE_METADATA_READ_SCOPE,
   DRIVE_OAUTH_SCOPES,
+  DRIVE_READ_ONLY_SCOPE,
   createGoogleDriveClient,
   createGoogleDriveOAuthClient,
   getGoogleDriveOAuthConfig,

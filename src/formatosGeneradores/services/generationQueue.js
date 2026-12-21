@@ -15,7 +15,9 @@ function jobKey(type, entityId, revision, templateVersion) {
   return `${String(type).toUpperCase()}:${entityId}:${revision}:${templateVersion || '1'}`;
 }
 
-async function enqueueGeneration({ type, entityId, reportId, revision, userId, templateVersion }) {
+async function enqueueGeneration({
+  type, entityId, reportId, revision, userId, templateVersion, payload,
+}) {
   const key = jobKey(type, entityId, revision, templateVersion);
   const existing = await GenerationJob.findOne({ key });
   if (existing && ['queued', 'processing'].includes(existing.status)) return existing;
@@ -28,6 +30,8 @@ async function enqueueGeneration({ type, entityId, reportId, revision, userId, t
       revision,
       templateVersion: templateVersion || '1',
       userId: userId || null,
+      payload: payload ?? null,
+      result: null,
       status: 'queued',
       step: 'queued',
       attempts: 0,
@@ -111,17 +115,23 @@ async function processQueue() {
         continue;
       }
       try {
-        await processor(job, (step, status, message) => recordGenerationStep(job, step, status, message));
+        const result = await processor(job, (step, status, message) => recordGenerationStep(job, step, status, message));
         await GenerationJob.updateOne(
           { _id: job._id, status: 'processing' },
           {
-            $set: { status: 'ready', step: 'completed', finishedAt: new Date(), error: '' },
+            $set: {
+              status: 'ready',
+              step: 'completed',
+              finishedAt: new Date(),
+              error: '',
+              result: result && typeof result === 'object' ? result : null,
+            },
             $push: { events: { step: 'completed', status: 'completed', message: 'Archivo generado y confirmado.' } },
           },
         );
       } catch (error) {
         const message = String(error?.message || 'Error al generar el archivo.').slice(0, 1000);
-        const retry = job.attempts < MAX_ATTEMPTS;
+        const retry = job.attempts < MAX_ATTEMPTS && error?.retryable !== false;
         await GenerationJob.updateOne(
           { _id: job._id, status: 'processing' },
           {
@@ -162,8 +172,20 @@ async function startGenerationQueue() {
   kickGenerationQueue();
 }
 
+function getGenerationQueueState() {
+  return {
+    running: Boolean(workerPromise),
+    polling: Boolean(pollTimer),
+    paused: shouldPauseComplexJobs(),
+    pollIntervalMs: POLL_INTERVAL_MS,
+    maxAttempts: MAX_ATTEMPTS,
+    registeredTypes: [...processors.keys()].sort(),
+  };
+}
+
 module.exports = {
   enqueueGeneration,
+  getGenerationQueueState,
   kickGenerationQueue,
   recordGenerationStep,
   registerGenerationProcessor,
