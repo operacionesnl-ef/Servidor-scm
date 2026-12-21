@@ -9,6 +9,7 @@ const ForReport = require('../src/formatosGeneradores/for/models/ForReport');
 const controller = require('../src/formatosGeneradores/for/controllers/forReportController');
 
 const originalAgencyFindOne = Agency.findOne;
+const originalReportFind = ForReport.find;
 const originalReportFindOne = ForReport.findOne;
 const originalReportFindOneAndUpdate = ForReport.findOneAndUpdate;
 const originalReportSave = ForReport.prototype.save;
@@ -17,6 +18,7 @@ const originalMonthlyFindOneAndUpdate = AgencyMonthlyFiles.findOneAndUpdate;
 
 afterEach(() => {
   Agency.findOne = originalAgencyFindOne;
+  ForReport.find = originalReportFind;
   ForReport.findOne = originalReportFindOne;
   ForReport.findOneAndUpdate = originalReportFindOneAndUpdate;
   ForReport.prototype.save = originalReportSave;
@@ -98,6 +100,45 @@ test('does not load a report when the consultant is not assigned to its agency',
   assert.match(res.body.message, /no tienes acceso asignado/i);
 });
 
+test('returns the latest prior report to calculate the next visit number', async () => {
+  const agencyId = '507f1f77bcf86cd799439012';
+  const previousReport = {
+    reportId: 'FOR-previous',
+    generalData: { inspectionDate: '2026-09-22', visitNumber: 8 },
+  };
+  let previousReportFilter;
+  const listQuery = {
+    select: () => listQuery,
+    sort: () => listQuery,
+    limit: () => listQuery,
+    lean: async () => [],
+  };
+  const previousReportQuery = {
+    select: () => previousReportQuery,
+    sort: () => previousReportQuery,
+    lean: async () => previousReport,
+  };
+  ForReport.find = () => listQuery;
+  ForReport.findOne = (filter) => {
+    previousReportFilter = filter;
+    return previousReportQuery;
+  };
+  Agency.findOne = () => ({
+    select: () => ({
+      lean: async () => ({ _id: agencyId, nombre: 'Agencia Norte' }),
+    }),
+  });
+
+  const res = makeResponse();
+  await controller.listForReports({
+    query: { agencyId, inspectionDate: '2026-10-23', period: '2026-10' },
+    user: { _id: '507f1f77bcf86cd799439011', rol: 'admin' },
+  }, res, (error) => { throw error; });
+
+  assert.equal(res.body.data.previousReport, previousReport);
+  assert.deepEqual(previousReportFilter['generalData.inspectionDate'], { $lt: '2026-10-23' });
+});
+
 test('allows every role to reach current-period FOR updates', async () => {
   const currentPeriod = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Mexico_City',
@@ -168,6 +209,63 @@ test('persists the visit number submitted for a new report', async () => {
   assert.equal(res.body.data.report.generalData.visitNumber, 2);
 });
 
+test('defaults the first visit to the month and increments the previous report', async () => {
+  const agencyId = '507f1f77bcf86cd799439012';
+  const userId = '507f1f77bcf86cd799439011';
+  const savedReports = [];
+  let previousReport = null;
+  ForReport.findOne = (filter) => {
+    if (filter.idempotencyKey) return { select: async () => null };
+    const query = {
+      select: () => query,
+      sort: () => query,
+      lean: async () => (filter.agencyPeriod ? null : previousReport),
+    };
+    return query;
+  };
+  ForReport.prototype.save = async function save() {
+    savedReports.push(this);
+    return this;
+  };
+  Agency.findOne = () => ({
+    select: () => ({
+      lean: async () => ({
+        _id: agencyId,
+        nombre: 'Agencia Norte',
+        razonSocial: 'Empresa Norte',
+        marca: 'Marca',
+        fileNameCode: 'AG-NOR',
+      }),
+    }),
+  });
+  AgencyMonthlyFiles.findOne = () => ({
+    select: () => ({ lean: async () => null }),
+  });
+  AgencyMonthlyFiles.findOneAndUpdate = async () => ({});
+
+  const createReport = async (inspectionDate, idempotencyKey) => {
+    const res = makeResponse();
+    await controller.saveReportContent({
+      body: {
+        agencyId,
+        generalData: { inspectionDate, observations: '' },
+        environmentalAspects: [],
+        evidence: [],
+      },
+      get: (name) => (name === 'Idempotency-Key' ? idempotencyKey : undefined),
+      user: { _id: userId, rol: 'admin' },
+    }, res, (error) => { throw error; });
+    assert.equal(res.statusCode, 201);
+  };
+
+  await createReport('2026-10-23', 'request-key-0001');
+  assert.equal(savedReports[0].generalData.visitNumber, 10);
+
+  previousReport = { generalData: { visitNumber: 10 } };
+  await createReport('2026-11-23', 'request-key-0002');
+  assert.equal(savedReports[1].generalData.visitNumber, 11);
+});
+
 test('rejects an update with a stale revision without saving', async () => {
   let saveCalled = false;
   const report = {
@@ -194,6 +292,69 @@ test('rejects an update with a stale revision without saving', async () => {
   assert.equal(res.statusCode, 409);
   assert.match(res.body.message, /cambió desde que lo abriste/i);
   assert.equal(saveCalled, false);
+});
+
+test('persists an edited visit number when updating a FOR report', async () => {
+  const agencyId = '507f1f77bcf86cd799439012';
+  const userId = '507f1f77bcf86cd799439011';
+  const report = {
+    reportId: 'FOR-12345678-1234-1234-1234-123456789012',
+    agencyId,
+    agencyPeriod: '2026-10',
+    agencyNameSnapshot: 'Agencia Norte',
+    agencyFileNameCodeSnapshot: 'AG-NOR',
+    revision: 1,
+    status: 'draft',
+    generalData: {
+      companyName: 'Agencia Norte',
+      legalName: 'Empresa Norte',
+      visitNumber: 4,
+      inspectionDate: '2026-10-23',
+      observations: '',
+    },
+    environmentalAspects: [],
+    notApplicableCategories: [],
+    evidence: [],
+    generatedExcel: { status: 'not_requested' },
+    drive: {},
+    updatedBy: userId,
+    save: async () => {},
+  };
+  Agency.findOne = () => ({
+    select: () => ({
+      lean: async () => ({
+        _id: agencyId,
+        nombre: 'Agencia Norte',
+        razonSocial: 'Empresa Norte',
+        marca: 'Marca',
+        fileNameCode: 'AG-NOR',
+      }),
+    }),
+  });
+  AgencyMonthlyFiles.findOne = () => ({
+    select: () => ({ lean: async () => null }),
+  });
+  AgencyMonthlyFiles.findOneAndUpdate = async () => ({});
+
+  const res = makeResponse();
+  await controller.updateForReport({
+    body: {
+      expectedRevision: 1,
+      generalData: {
+        inspectionDate: '2026-10-23',
+        observations: '',
+        visitNumber: 9,
+      },
+      environmentalAspects: [],
+      evidence: [],
+    },
+    forReport: report,
+    user: { _id: userId, rol: 'admin' },
+  }, res, (error) => { throw error; });
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(report.generalData.visitNumber, 9);
+  assert.equal(res.body.data.report.generalData.visitNumber, 9);
 });
 
 test('allows every report-access role to inspect and download an existing FOR Excel', async () => {

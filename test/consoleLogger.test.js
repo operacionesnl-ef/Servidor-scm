@@ -36,6 +36,26 @@ test('renders agency job progress with current agency and outcome', () => {
   assert.match(output, /agencia: Agencia Norte/);
 });
 
+test('renders document search recovery progress and current Drive root', () => {
+  const output = formatEvent('document_search_progress', {
+    timestamp: '2026-10-06T15:00:00.000Z',
+    runId: 'run-123',
+    rootType: 'pdfSoporte',
+    scannedItems: 500,
+    files: 410,
+    folders: 90,
+    errors: 2,
+  }, false);
+
+  assert.match(output, /Avance de recuperación documental/);
+  assert.match(output, /trabajo: run-123/);
+  assert.match(output, /raíz: pdfSoporte/);
+  assert.match(output, /elementos: 500/);
+  assert.match(output, /archivos: 410/);
+  assert.match(output, /carpetas: 90/);
+  assert.match(output, /incidencias: 2/);
+});
+
 test('formats HTTP logs without ANSI escapes and safely flattens terminal controls', () => {
   const output = formatRequest({
     timestamp: '2026-10-06T15:00:00.000Z',

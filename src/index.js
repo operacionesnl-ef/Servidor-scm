@@ -10,6 +10,8 @@ const notFound = require('./middlewares/notFound');
 const errorHandler = require('./middlewares/errorHandler');
 const { startMailJobWorker } = require('./services/mailJobWorker');
 const { startAgencyRefreshJobWorker } = require('./services/agencyRefreshJobWorker');
+const { startDocumentDiscoveryWorker } = require('./services/documentDiscoveryWorker');
+const { startDocumentSearchWorker } = require('./services/documentSearchWorker');
 const { startDriveSyncWorker } = require('./services/automaticRefreshWorker');
 const { startActivityLogCleanupWorker } = require('./services/activityLogCleanupWorker');
 const { startCalendarReminderWorker } = require('./services/calendarReminderWorker');
@@ -17,12 +19,15 @@ const { startForReportExcelWorker } = require('./formatosGeneradores/for/service
 const { startRepExcelWorker } = require('./formatosGeneradores/rep/services/repExcelWorker');
 const { startRepAnxWorker } = require('./formatosGeneradores/rep/services/repAnxWorker');
 const { startRevExcelWorker } = require('./formatosGeneradores/rev/services/revExcelWorker');
+const { startRmeBitacoraWorker } = require('./formatosGeneradores/bitacoras/rmeBitacoraWorker');
+const { startRmeAutoScheduler } = require('./formatosGeneradores/bitacoras/rmeAutoScheduler');
 const { startGenerationQueue } = require('./formatosGeneradores/services/generationQueue');
 const { startDc3Worker } = require('./formatosGeneradores/dc3/services/dc3Worker');
 const { logServerEvent } = require('./utils/serverLogger');
 const { logStartup } = require('./utils/consoleLogger');
 const { getHealth } = require('./controllers/healthController');
 const { startResourceMonitor } = require('./services/resourceMonitor');
+const { requestMetricsMiddleware } = require('./services/requestMetrics');
 const { allowedOrigins } = require('./config/security');
 const Subscription = require('./models/Subscription');
 
@@ -33,11 +38,14 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 app.set('trust proxy', 1);
 
+// ====== Medición de tráfico (antes de CORS para contar también preflights) ======
+app.use(requestMetricsMiddleware);
+
 // ====== CORS + parsers ======
 app.use(cors({
   origin: allowedOrigins,
   credentials: true,
-  exposedHeaders: ['Content-Disposition'],
+  exposedHeaders: ['Content-Disposition', 'X-Drive-Version', 'X-Drive-Checksum'],
 }));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
@@ -187,11 +195,15 @@ connectDB().then(async () => {
   startResourceMonitor();
   await startMailJobWorker();
   await startAgencyRefreshJobWorker();
+  await startDocumentDiscoveryWorker();
+  await startDocumentSearchWorker();
   await startForReportExcelWorker();
   await startRepExcelWorker();
   await startRepAnxWorker();
   await startRevExcelWorker();
+  await startRmeBitacoraWorker();
   await startGenerationQueue();
+  startRmeAutoScheduler();
   await startDc3Worker();
   startActivityLogCleanupWorker();
   startCalendarReminderWorker();

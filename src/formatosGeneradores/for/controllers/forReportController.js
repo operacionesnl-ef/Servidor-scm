@@ -189,12 +189,25 @@ async function listForReports(req, res, next) {
         }
         : { 'generalData.inspectionDate': inspectionDate }),
     };
-    const reports = await ForReport.find(reportFilter)
-      .select('reportId agencyNameSnapshot status revision templateVersion generalData.inspectionDate generalData.visitNumber createdAt updatedAt')
-      .sort({ createdAt: -1 })
-      .limit(50)
-      .lean();
-    res.json({ success: true, data: { reports } });
+    const previousInspectionDate = isValidInspectionDate(inspectionDate)
+      ? inspectionDate
+      : periodStart;
+    const [reports, previousReport] = await Promise.all([
+      ForReport.find(reportFilter)
+        .select('reportId agencyNameSnapshot status revision templateVersion generalData.inspectionDate generalData.visitNumber createdAt updatedAt')
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .lean(),
+      ForReport.findOne({
+        agencyId: agency._id,
+        status: { $ne: 'archived' },
+        'generalData.inspectionDate': { $lt: previousInspectionDate },
+      })
+        .select('reportId generalData.inspectionDate generalData.visitNumber')
+        .sort({ 'generalData.inspectionDate': -1, createdAt: -1 })
+        .lean(),
+    ]);
+    res.json({ success: true, data: { reports, previousReport } });
   } catch (error) {
     respondWithError(error, res, next);
   }
@@ -421,12 +434,16 @@ async function saveReportContent(req, res, next) {
       if (value.generalData.visitNumber === undefined) {
         const previousReport = await ForReport.findOne({
           agencyId: agency._id,
-          'generalData.inspectionDate': value.generalData.inspectionDate,
+          'generalData.inspectionDate': { $lt: value.generalData.inspectionDate },
           status: { $ne: 'archived' },
-        }).sort({ 'generalData.visitNumber': -1, createdAt: -1 }).select('generalData.visitNumber').lean();
+        })
+          .sort({ 'generalData.inspectionDate': -1, createdAt: -1 })
+          .select('generalData.visitNumber')
+          .lean();
         value.generalData.visitNumber = Number.isInteger(previousReport?.generalData?.visitNumber)
+          && previousReport.generalData.visitNumber > 0
           ? previousReport.generalData.visitNumber + 1
-          : 1;
+          : Number(value.generalData.inspectionDate.slice(5, 7));
       }
       report = new ForReport({
         reportId: `FOR-${crypto.randomUUID()}`,
@@ -509,7 +526,6 @@ async function updateForReport(req, res, next) {
     const agency = await getAccessibleAgency(req.user, report.agencyId);
     value.generalData.companyName = agency.nombre;
     value.generalData.legalName = agency.razonSocial || '';
-    value.generalData.visitNumber = report.generalData.visitNumber || 1;
     const previousStatus = report.status;
     const previousRevision = report.revision;
     reconcileReportContent(report, value, req.user._id);

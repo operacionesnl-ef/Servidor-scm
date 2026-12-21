@@ -5,6 +5,7 @@ const mongoose = require('mongoose');
 const {
   createGoogleDriveClient,
   createGoogleDriveOAuthClient,
+  DRIVE_FULL_ACCESS_SCOPE,
   DRIVE_METADATA_READ_SCOPE,
   getGoogleDriveOAuthConfig,
 } = require('../config/googleDrive');
@@ -22,7 +23,6 @@ const { logEvent } = require('../utils/consoleLogger');
 
 const ACCOUNT_KEY = 'primary';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
-const MAX_FOLDER_DEPTH = 8;
 const CHANGE_PAGE_SIZE = 100;
 const MAX_CHANGE_PAGES_PER_CYCLE = 5;
 const CHANNEL_LIFETIME_MS = 6 * 24 * 60 * 60 * 1000;
@@ -51,9 +51,10 @@ function validateRefreshTokenFormat(refreshToken, refreshTokenSource = 'GOOGLE_O
 }
 
 function validateDriveMetadataScope(scopes, refreshTokenSource = 'GOOGLE_OAUTH_REFRESH_TOKEN') {
-  if (Array.isArray(scopes) && scopes.includes(DRIVE_METADATA_READ_SCOPE)) return;
+  if (Array.isArray(scopes)
+    && (scopes.includes(DRIVE_FULL_ACCESS_SCOPE) || scopes.includes(DRIVE_METADATA_READ_SCOPE))) return;
   const error = new Error(
-    `El refresh token activo (${refreshTokenSource || 'GOOGLE_OAUTH_REFRESH_TOKEN'}) no tiene drive.metadata.readonly. Actualiza exactamente esa variable en el entorno del backend y reinícialo.`,
+    `El refresh token activo (${refreshTokenSource || 'GOOGLE_OAUTH_REFRESH_TOKEN'}) no tiene acceso de lectura a metadatos de Drive. Actualiza exactamente esa variable en el entorno del backend y reinícialo.`,
   );
   error.code = 403;
   throw error;
@@ -464,89 +465,41 @@ async function runBootstrapIfNeeded(drive) {
   );
 }
 
-async function resolveDriveContext(drive, parents, fileId = '') {
+async function findAgencyForRootFolder(rootFolderId) {
+  const agencies = await Agency.find({
+    'archivos.carpetaPrincipal': rootFolderId,
+  }).select('_id archivos.carpetaPrincipal').limit(2).lean();
+  if (agencies.length > 1) {
+    throw new Error(`La carpeta de Drive ${rootFolderId} está asignada a más de una agencia.`);
+  }
+  return agencies[0] || null;
+}
+
+async function resolveDriveContext(parents) {
   const firstParent = Array.isArray(parents) ? parents[0] : '';
   if (!firstParent) return null;
 
-  const reverseFolders = [];
-  const visited = new Set();
-  let currentId = firstParent;
-  for (let depth = 0; currentId && depth <= MAX_FOLDER_DEPTH; depth += 1) {
-    if (visited.has(currentId)) throw new Error('Drive devolvió una jerarquía circular de carpetas.');
-    visited.add(currentId);
-    const agencies = await Agency.find({
-      'archivos.carpetaPrincipal': currentId,
-    }).select('_id archivos.carpetaPrincipal').limit(2).lean();
-    if (agencies.length > 1) {
-      throw new Error(`La carpeta de Drive ${currentId} está asignada a más de una agencia.`);
-    }
-    const agency = agencies[0];
-    if (agency) {
-      const folders = reverseFolders.reverse();
-      const ancestorFolderIds = [currentId, ...folders.map(({ id }) => id)];
-      const folderPath = folders.map(({ name }) => name).filter(Boolean);
-      const folderOperations = folders.map((folder, index) => ({
-        updateOne: {
-          filter: { folderId: folder.id },
-          update: {
-            $set: {
-              folderId: folder.id,
-              agencyId: agency._id,
-              rootFolderId: currentId,
-              parentFolderId: folder.parentId,
-              name: folder.name,
-              folderPath: folderPath.slice(0, index + 1),
-              ancestorFolderIds: ancestorFolderIds.slice(0, index + 2),
-              isActive: true,
-              lastSeenAt: new Date(),
-            },
-          },
-          upsert: true,
-        },
-      }));
-      if (folderOperations.length) await DriveFolderRegistry.bulkWrite(folderOperations, { ordered: false });
-      return {
-        agencyId: agency._id,
-        rootFolderId: currentId,
-        ancestorFolderIds,
-        folderPath,
-      };
-    }
-
-    let parent;
-    try {
-      const { data } = await retryTransientGoogleDriveOperation(
-        () => drive.files.get({
-          fileId: currentId,
-          fields: 'id,name,mimeType,parents,trashed',
-          supportsAllDrives: true,
-        }),
-      );
-      parent = data;
-    } catch (error) {
-      const status = Number(error.code || error.response?.status);
-      if (status !== 404 && status !== 410) throw error;
-      const cached = await DriveFolderRegistry.findOne({ folderId: currentId, isActive: true }).lean();
-      if (cached?.agencyId && cached.rootFolderId) {
-        return {
-          agencyId: cached.agencyId,
-          rootFolderId: cached.rootFolderId,
-          ancestorFolderIds: cached.ancestorFolderIds,
-          folderPath: cached.folderPath,
-        };
-      }
-      return null;
-    }
-    if (parent.mimeType !== FOLDER_MIME || parent.trashed) return null;
-    reverseFolders.push({
-      id: parent.id,
-      name: parent.name || '',
-      parentId: parent.parents?.[0] || '',
-    });
-    currentId = parent.parents?.[0] || '';
+  const agency = await findAgencyForRootFolder(firstParent);
+  if (agency) {
+    return {
+      agencyId: agency._id,
+      rootFolderId: firstParent,
+      ancestorFolderIds: [firstParent],
+      folderPath: [],
+    };
   }
-  if (currentId) {
-    throw new Error(`El archivo ${fileId || firstParent} excede la profundidad máxima de carpetas vigilada.`);
+
+  const cached = await DriveFolderRegistry.findOne({
+    folderId: firstParent,
+    isActive: true,
+  }).lean();
+  if (cached?.agencyId && cached.rootFolderId) {
+    return {
+      agencyId: cached.agencyId,
+      rootFolderId: cached.rootFolderId,
+      ancestorFolderIds: cached.ancestorFolderIds,
+      folderPath: cached.folderPath,
+    };
   }
   return null;
 }
@@ -699,21 +652,18 @@ async function processDriveChange(drive, change, pageToken, index) {
   let context = null;
   if (file && !change.removed && !file.trashed) {
     if (file.mimeType === FOLDER_MIME) {
-      const agencies = await Agency.find({
-        'archivos.carpetaPrincipal': fileId,
-      }).select('_id archivos.carpetaPrincipal').limit(2).lean();
-      if (agencies.length > 1) {
-        throw new Error(`La carpeta de Drive ${fileId} está asignada a más de una agencia.`);
-      }
-      const agency = agencies[0];
+      const agency = await findAgencyForRootFolder(fileId);
       context = agency
         ? { agencyId: agency._id, rootFolderId: fileId, ancestorFolderIds: [fileId], folderPath: [], folderName: file.name || '' }
-        : await resolveDriveContext(drive, file.parents, fileId);
+        : await resolveDriveContext(file.parents);
       if (context) context.folderName = file.name || '';
     } else {
-      context = await resolveDriveContext(drive, file.parents, fileId);
+      context = await resolveDriveContext(file.parents);
     }
   }
+
+  const wasWatched = Boolean(previous?.agencyId || previousFolder?.agencyId);
+  if (!context && !wasWatched) return;
 
   const previousAgencyId = previous?.agencyId || previousFolder?.agencyId || null;
   const previousPeriod = previous?.periodYear && previous?.periodMonth
@@ -963,6 +913,7 @@ module.exports = {
   isGoogleInvalidGrantError,
   periodIsInWindow,
   processPendingChanges,
+  resolveDriveContext,
   stopExpiredChannels,
   upsertAutomaticRefreshJob,
   validateDriveMetadataScope,
