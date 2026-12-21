@@ -7,6 +7,8 @@ const DocumentAgencyAssignment = require('../../models/DocumentAgencyAssignment'
 const { loadWorkbook, writeWorkbookBuffer } = require('./rpWorkbookService');
 
 const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const GOOGLE_SHEET_MIME_TYPE = 'application/vnd.google-apps.spreadsheet';
+const EDITABLE_WORKBOOK_MIME_TYPES = new Set([XLSX_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE]);
 const MAX_WORKBOOK_BYTES = 5 * 1024 * 1024;
 const TEMPLATE_DIRECTORY = path.join(__dirname, 'templates');
 const writeLocks = new Map();
@@ -126,18 +128,21 @@ function createBitacoraDriveStore({
   }
 
   async function downloadWorkbook(drive, fileId, metadata) {
-    if (metadata.mimeType !== XLSX_MIME_TYPE) {
+    if (!EDITABLE_WORKBOOK_MIME_TYPES.has(metadata.mimeType)) {
       throw fail(
-        'La bitácora debe ser un archivo .xlsx para editarla desde el formulario.',
+        'La bitácora debe ser un archivo .xlsx o una hoja de Google Sheets para editarla desde el formulario.',
         'UNSUPPORTED_WORKBOOK',
         415,
       );
     }
-    const response = await drive.files.get({
-      fileId,
-      alt: 'media',
-      supportsAllDrives: true,
-    }, { responseType: 'stream' });
+    // Las hojas nativas de Google no tienen contenido binario: se exportan como .xlsx.
+    const response = metadata.mimeType === GOOGLE_SHEET_MIME_TYPE
+      ? await drive.files.export({ fileId, mimeType: XLSX_MIME_TYPE }, { responseType: 'stream' })
+      : await drive.files.get({
+        fileId,
+        alt: 'media',
+        supportsAllDrives: true,
+      }, { responseType: 'stream' });
     if (!response.data || typeof response.data[Symbol.asyncIterator] !== 'function') {
       throw new Error('Google Drive no devolvió el contenido de la bitácora como flujo de lectura.');
     }
@@ -266,7 +271,7 @@ function createBitacoraDriveStore({
   /** Archivos .xlsx de la carpeta cuyo nombre contiene `namePart` (p. ej. "RME"). */
   async function listXlsxByNamePart(drive, folderId, namePart) {
     const { data } = await drive.files.list({
-      q: `'${escapeDriveQuery(folderId)}' in parents and name contains '${escapeDriveQuery(namePart)}' and mimeType = '${XLSX_MIME_TYPE}' and trashed = false`,
+      q: `'${escapeDriveQuery(folderId)}' in parents and name contains '${escapeDriveQuery(namePart)}' and (mimeType = '${XLSX_MIME_TYPE}' or mimeType = '${GOOGLE_SHEET_MIME_TYPE}') and trashed = false`,
       spaces: 'drive',
       pageSize: 50,
       fields: 'files(id,name,mimeType,parents,webViewLink,modifiedTime,version,size,trashed)',
@@ -394,6 +399,7 @@ module.exports = {
   isSameContent,
   isUnchangedSinceLastSave,
   XLSX_MIME_TYPE,
+  GOOGLE_SHEET_MIME_TYPE,
   createBitacoraDriveStore,
   getDriveMetadata,
   readTemplateBuffer,
