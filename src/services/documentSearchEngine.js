@@ -769,8 +769,21 @@ function applyAgencyMatch(result, fileName, filePath, agencies) {
   }
 }
 
+// Drive no siempre conserva la extensión en el nombre: se infiere del mimeType.
+const MIME_TO_EXTENSION = {
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.google-apps.spreadsheet': 'xlsx',
+  'application/pdf': 'pdf',
+};
+
+function resolveEntryExtension(entry) {
+  const match = String(entry.name || '').toLocaleLowerCase('es-MX').match(/\.(xlsx|xlsm|xlsb|xls|csv|ods|pdf|docx?|pptx?|jpe?g|png|zip)$/);
+  if (match) return match[1];
+  return MIME_TO_EXTENSION[String(entry.mimeType || '').trim().toLowerCase()] || '';
+}
+
 function classifyEntry(entry, agencies) {
-  const extension = String(entry.name || '').toLocaleLowerCase('es-MX').split('.').pop();
+  const extension = resolveEntryExtension(entry);
   const result = {
     driveId: entry.driveId,
     rootType: entry.rootType,
