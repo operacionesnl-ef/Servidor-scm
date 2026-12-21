@@ -239,7 +239,7 @@ async function loadPreviousYearCatalog(drive, assignment, year) {
   const previous = store.findAnnualWorkbook(assignment, year - 1);
   if (!previous) return null;
   try {
-    const { workbook } = await loadDriveWorkbook(drive, previous);
+    const { workbook } = await loadDriveWorkbook(drive, previous, { readOnly: true });
     const accumulator = createCatalogAccumulator();
     summarizeRpWorkbook(workbook, year - 1, {
       catalog: accumulator,
@@ -279,7 +279,7 @@ async function getRpBitacoraMonth({ agencyId, year, month }) {
   }
   let loaded;
   try {
-    loaded = await loadDriveWorkbook(drive, annualWorkbook);
+    loaded = await loadDriveWorkbook(drive, annualWorkbook, { readOnly: true });
   } catch (error) {
     if (!isMissingDriveWorkbookError(error)) throw error;
     // El archivo registrado se borró: se trata como año sin libro; al guardar se recrea.

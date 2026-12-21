@@ -13,6 +13,49 @@ const MAX_WORKBOOK_BYTES = 5 * 1024 * 1024;
 const TEMPLATE_DIRECTORY = path.join(__dirname, 'templates');
 const writeLocks = new Map();
 
+/**
+ * Caché en memoria de los libros anuales. Descargar (o exportar, si es hoja de Google) y leer el
+ * libro con ExcelJS es lo más lento de abrir un mes, y cambiar de mes repetía todo. La clave de
+ * contenido es el md5 de Drive (los .xlsx lo tienen y solo cambia si cambia el contenido); las
+ * hojas de Google no tienen md5, así que usan versión + modifiedTime.
+ *  - buffers: bytes del .xlsx; sirven a lecturas y escrituras (cada escritura parsea su copia).
+ *  - parsed: libros ya leídos; solo para lecturas, que no modifican el libro.
+ */
+const BUFFER_CACHE_LIMIT = 24;
+const PARSED_CACHE_LIMIT = 4;
+const workbookBufferCache = new Map();
+const parsedWorkbookCache = new Map();
+
+function workbookContentKey(fileId, metadata) {
+  const md5 = String(metadata?.md5Checksum || '').trim().toLowerCase();
+  if (md5) return `${fileId}:md5:${md5}`;
+  if (!metadata?.version || !metadata?.modifiedTime) return '';
+  return `${fileId}:v:${metadata.version}:${metadata.modifiedTime}`;
+}
+
+function cacheSet(cache, limit, key, value) {
+  if (!key) return;
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > limit) cache.delete(cache.keys().next().value);
+}
+
+function cacheGet(cache, key) {
+  if (!key || !cache.has(key)) return undefined;
+  const value = cache.get(key);
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+function forgetCachedWorkbook(fileId) {
+  for (const cache of [workbookBufferCache, parsedWorkbookCache]) {
+    for (const key of [...cache.keys()]) {
+      if (key.startsWith(`${fileId}:`)) cache.delete(key);
+    }
+  }
+}
+
 function withWriteLock(key, operation) {
   const previous = writeLocks.get(key) || Promise.resolve();
   let release;
@@ -162,13 +205,31 @@ function createBitacoraDriveStore({
     return Buffer.concat(chunks);
   }
 
-  async function loadDriveWorkbook(drive, annualWorkbook) {
-    const metadata = await getDriveMetadata(drive, annualWorkbook.fileId);
+  /**
+   * `readOnly: true` puede devolver un libro compartido con otras lecturas: quien lo use no
+   * debe modificarlo. Sin esa opción siempre se entrega una copia propia.
+   */
+  async function loadDriveWorkbook(drive, annualWorkbook, { readOnly = false } = {}) {
+    const { fileId } = annualWorkbook;
+    const metadata = await getDriveMetadata(drive, fileId);
     if (metadata.trashed) {
+      forgetCachedWorkbook(fileId);
       throw fail('La bitácora anual ya no está disponible en Google Drive.', 'WORKBOOK_NOT_FOUND', 404);
     }
-    const buffer = await downloadWorkbook(drive, annualWorkbook.fileId, metadata);
-    return { metadata, workbook: await loadWorkbook(buffer) };
+    const key = workbookContentKey(fileId, metadata);
+    if (readOnly) {
+      const parsed = cacheGet(parsedWorkbookCache, key);
+      if (parsed) return { metadata, workbook: parsed };
+    }
+    let buffer = cacheGet(workbookBufferCache, key);
+    if (!buffer) {
+      buffer = await downloadWorkbook(drive, fileId, metadata);
+      forgetCachedWorkbook(fileId);
+      cacheSet(workbookBufferCache, BUFFER_CACHE_LIMIT, key, buffer);
+    }
+    const workbook = await loadWorkbook(buffer);
+    if (readOnly) cacheSet(parsedWorkbookCache, PARSED_CACHE_LIMIT, key, workbook);
+    return { metadata, workbook };
   }
 
   async function registerWorkbook(agencyId, workbook, { userId, action } = {}) {
@@ -355,6 +416,13 @@ function createBitacoraDriveStore({
       media: { mimeType: XLSX_MIME_TYPE, body: Readable.from([buffer]) },
       fields: 'id,name,mimeType,version,modifiedTime,md5Checksum,size,parents,webViewLink',
     });
+    forgetCachedWorkbook(fileId);
+    // Lo recién guardado es el contenido vigente: la siguiente lectura no tiene que descargarlo.
+    // En hojas de Google, Drive convierte el archivo y su exportación puede diferir del buffer,
+    // por eso solo se guarda en caché cuando el archivo sigue siendo .xlsx.
+    if (savedFile?.mimeType === XLSX_MIME_TYPE) {
+      cacheSet(workbookBufferCache, BUFFER_CACHE_LIMIT, workbookContentKey(fileId, savedFile), buffer);
+    }
     return { metadata: savedFile, size: buffer.length };
   }
 

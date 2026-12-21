@@ -422,7 +422,7 @@ async function getRmeBitacoraMonth({ agencyId, year, month }) {
     });
   }
   const drive = googleDrive.createGoogleDriveClient();
-  const { metadata, workbook } = await store.loadDriveWorkbook(drive, record);
+  const { metadata, workbook } = await store.loadDriveWorkbook(drive, record, { readOnly: true });
   const bitacora = readRmeMonth(workbook, { year, month });
   if (!bitacora) {
     throw new RmeBitacoraError(`Aún no existe la hoja de ${month}/${year} en la Bitácora RME.`, {

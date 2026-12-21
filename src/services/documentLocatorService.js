@@ -4,6 +4,9 @@ const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const MAX_DESCENDANTS = 50000;
 const MAX_DEPTH = 20;
 const DRIVE_ROOT_MANIFEST_CACHE_TTL_MS = 300000;
+// Tras vencer, la lista se sigue entregando (marcada como `stale`) mientras se renueva.
+const DRIVE_ROOT_MANIFEST_STALE_TTL_MS = 6 * 60 * 60 * 1000;
+const MANIFEST_SCAN_CONCURRENCY = 8;
 const driveRootManifestCache = new Map();
 
 function escapeDriveQuery(value) {
@@ -80,6 +83,7 @@ async function scanDriveRoot(drive, {
   rootFolderId,
   onEntry,
   onProgress,
+  concurrency = 1,
 }) {
   if (!rootType || !rootFolderId || typeof onEntry !== 'function') {
     throw new TypeError('Se requieren tipo de raíz, ID de carpeta y manejador de resultados.');
@@ -103,6 +107,13 @@ async function scanDriveRoot(drive, {
   }];
   const visited = new Set([root.id]);
   const counts = { folders: 0, files: 0, errors: 0, scannedItems: 0, truncated: false };
+  // Las carpetas pueden listarse en paralelo, pero onEntry se sigue llamando de una en una
+  // y en orden de llegada, como esperan los manejadores que escriben a disco o a Mongo.
+  let emitChain = Promise.resolve();
+  const emit = (entry) => {
+    emitChain = emitChain.then(() => onEntry(entry));
+    return emitChain;
+  };
 
   counts.folders = 1;
   counts.scannedItems = 1;
@@ -118,8 +129,7 @@ async function scanDriveRoot(drive, {
     driveModifiedTime: root.modifiedTime || null,
   });
 
-  while (queue.length) {
-    const current = queue.shift();
+  const visit = async (current) => {
     const ancestors = [...current.ancestors, current.id];
     if (current.depth >= MAX_DEPTH) {
       try {
@@ -133,7 +143,7 @@ async function scanDriveRoot(drive, {
         });
         if (data.files?.length) {
           counts.errors += 1;
-          await onEntry({
+          await emit({
             rootType,
             itemType: 'error',
             driveId: current.id,
@@ -146,7 +156,7 @@ async function scanDriveRoot(drive, {
         }
       } catch {
         counts.errors += 1;
-        await onEntry({
+        await emit({
           rootType,
           itemType: 'error',
           driveId: current.id,
@@ -157,7 +167,7 @@ async function scanDriveRoot(drive, {
           issue: 'No se pudo verificar el contenido de esta carpeta.',
         });
       }
-      continue;
+      return;
     }
 
     let pageToken = '';
@@ -194,7 +204,7 @@ async function scanDriveRoot(drive, {
             driveVersion: child.version || '',
             webViewLink: child.webViewLink || '',
           };
-          await onEntry(entry);
+          await emit(entry);
           counts.scannedItems += 1;
           if (isFolder) {
             counts.folders += 1;
@@ -218,7 +228,7 @@ async function scanDriveRoot(drive, {
       } while (pageToken);
     } catch {
       counts.errors += 1;
-      await onEntry({
+      await emit({
         rootType,
         itemType: 'error',
         driveId: current.id,
@@ -229,8 +239,25 @@ async function scanDriveRoot(drive, {
         issue: 'No se pudo recorrer esta carpeta.',
       });
     }
-    if (counts.truncated) break;
-  }
+  };
+
+  const workers = Math.max(1, Math.min(Number(concurrency) || 1, 16));
+  let active = 0;
+  await new Promise((resolve, reject) => {
+    const pump = () => {
+      while (!counts.truncated && active < workers && queue.length) {
+        const current = queue.shift();
+        active += 1;
+        visit(current).then(() => {
+          active -= 1;
+          pump();
+        }, reject);
+      }
+      if (active === 0 && (counts.truncated || !queue.length)) resolve();
+    };
+    pump();
+  });
+  await emitChain;
   await onProgress?.(counts);
   return counts;
 }
@@ -242,20 +269,36 @@ async function getDriveRootManifest(drive, rootFolderId, { forceRefresh = false 
 
   const cached = driveRootManifestCache.get(rootFolderId);
   if (!forceRefresh && cached) {
+    if (cached.manifest && cached.expiresAt > Date.now()) return cached.manifest;
+    // Vencida pero reciente: se entrega de inmediato y se renueva en segundo plano, para que
+    // abrir una agencia no espere el recorrido completo de SOPORTE.
+    if (cached.manifest && cached.staleUntil > Date.now()) {
+      if (!cached.promise) {
+        getDriveRootManifest(drive, rootFolderId, { forceRefresh: true }).catch(() => {});
+      }
+      return { ...cached.manifest, stale: true };
+    }
     if (cached.promise) return cached.promise;
-    if (cached.expiresAt > Date.now()) return cached.manifest;
   }
 
   for (const [cachedRootId, entry] of driveRootManifestCache) {
-    if (!entry.promise && entry.expiresAt <= Date.now()) driveRootManifestCache.delete(cachedRootId);
+    if (!entry.promise && entry.staleUntil <= Date.now()) driveRootManifestCache.delete(cachedRootId);
   }
+  const previous = driveRootManifestCache.get(rootFolderId);
 
-  const cacheEntry = { expiresAt: 0, manifest: null, promise: null };
+  // Mientras se renueva, quien llegue sigue recibiendo la lista anterior si aún es utilizable.
+  const cacheEntry = {
+    expiresAt: 0,
+    staleUntil: previous?.manifest ? previous.staleUntil : 0,
+    manifest: previous?.manifest || null,
+    promise: null,
+  };
   cacheEntry.promise = (async () => {
     const entries = [];
     const summary = await scanDriveRoot(drive, {
       rootType: 'pdfSoporte',
       rootFolderId,
+      concurrency: MANIFEST_SCAN_CONCURRENCY,
       onEntry: async (entry) => entries.push(entry),
     });
     const folderPaths = new Map(
@@ -319,12 +362,15 @@ async function getDriveRootManifest(drive, rootFolderId, { forceRefresh = false 
     if (driveRootManifestCache.get(rootFolderId) === cacheEntry) {
       cacheEntry.manifest = manifest;
       cacheEntry.expiresAt = Date.now() + DRIVE_ROOT_MANIFEST_CACHE_TTL_MS;
+      cacheEntry.staleUntil = Date.now() + DRIVE_ROOT_MANIFEST_STALE_TTL_MS;
       cacheEntry.promise = null;
     }
     return manifest;
   } catch (error) {
     if (driveRootManifestCache.get(rootFolderId) === cacheEntry) {
-      driveRootManifestCache.delete(rootFolderId);
+      // Si falla la renovación se conserva la lista anterior en vez de quedarse sin nada.
+      if (previous?.manifest) driveRootManifestCache.set(rootFolderId, previous);
+      else driveRootManifestCache.delete(rootFolderId);
     }
     throw error;
   }

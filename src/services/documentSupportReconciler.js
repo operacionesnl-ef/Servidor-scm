@@ -16,6 +16,8 @@ function isCompleteScan(explorer) {
     && explorer.root?.id
     && Array.isArray(explorer.items)
     && explorer.summary
+    // Una lista servida desde caché vencida puede no incluir archivos recientes.
+    && !explorer.stale
     && !explorer.summary.truncated
     && !Number(explorer.summary.errors || 0));
 }
