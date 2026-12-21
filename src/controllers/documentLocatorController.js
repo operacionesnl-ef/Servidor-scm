@@ -20,6 +20,14 @@ const {
 } = require('../services/documentLocatorService');
 const { classifyEntry, resolveDuplicates } = require('../services/documentSearchEngine');
 const { logEvent } = require('../utils/consoleLogger');
+const {
+  findMissingSupports,
+  findMissingWorkbooks,
+  markWorkbooksMissing,
+  pruneMissingSupports,
+  withoutSupports,
+  withoutWorkbooks,
+} = require('../services/documentSupportReconciler');
 
 const ROOTS = {
   excelBitacoras: 'BITACORAS RP Y RME',
@@ -680,6 +688,11 @@ async function getAgencyExplorerWorkspace(req, res, next) {
     ]);
     const rootFolderId = config.roots?.pdfSoporte?.folderId || '';
     let explorer;
+    let drive = null;
+    const getDrive = () => {
+      drive = drive || createGoogleDriveClient();
+      return drive;
+    };
 
     if (!rootFolderId) {
       explorer = {
@@ -693,7 +706,7 @@ async function getAgencyExplorerWorkspace(req, res, next) {
     } else {
       try {
         explorer = await getDriveRootManifest(
-          createGoogleDriveClient(),
+          getDrive(),
           rootFolderId,
           { forceRefresh: req.query.refresh === '1' },
         );
@@ -713,8 +726,58 @@ async function getAgencyExplorerWorkspace(req, res, next) {
       }
     }
 
+    // Los PDF detectados que ya no están en Drive (borrados o movidos fuera de SOPORTE) se
+    // retiran de la respuesta y de Mongo; solo con un escaneo completo de la carpeta.
+    let responseAssignment = assignment;
+    const missingSupports = findMissingSupports(assignment, explorer);
+    if (missingSupports.length) {
+      responseAssignment = withoutSupports(assignment, missingSupports.map((item) => item.fileId));
+      try {
+        const pruned = await pruneMissingSupports(
+          DocumentAgencyAssignment,
+          req.params.agencyId,
+          missingSupports,
+          { actor: req.user?._id || null },
+        );
+        logEvent('document_supports_pruned', { agencyId: String(req.params.agencyId), files: pruned });
+      } catch (pruneError) {
+        logEvent('document_supports_prune_failed', {
+          agencyId: String(req.params.agencyId),
+          message: pruneError.message || 'No se pudieron retirar los soportes que ya no existen.',
+        });
+      }
+    }
+
+    // Libros anuales en la papelera o borrados: se marcan como faltantes y no se listan.
+    let missingWorkbooks = [];
+    try {
+      missingWorkbooks = await findMissingWorkbooks(getDrive(), assignment);
+    } catch (checkError) {
+      logEvent('document_workbooks_check_failed', {
+        agencyId: String(req.params.agencyId),
+        message: checkError.message || 'No se pudieron verificar los libros anuales en Drive.',
+      });
+    }
+    if (missingWorkbooks.length) {
+      try {
+        const marked = await markWorkbooksMissing(
+          DocumentAgencyAssignment,
+          req.params.agencyId,
+          missingWorkbooks,
+          { actor: req.user?._id || null },
+        );
+        logEvent('document_workbooks_marked_missing', { agencyId: String(req.params.agencyId), files: marked });
+      } catch (markError) {
+        logEvent('document_workbooks_mark_failed', {
+          agencyId: String(req.params.agencyId),
+          message: markError.message || 'No se pudieron marcar los libros faltantes.',
+        });
+      }
+    }
+    if (responseAssignment) responseAssignment = withoutWorkbooks(responseAssignment, missingWorkbooks);
+
     res.setHeader('Cache-Control', 'no-store');
-    return res.json({ success: true, data: { assignment, explorer } });
+    return res.json({ success: true, data: { assignment: responseAssignment, explorer } });
   } catch (error) {
     return next(error);
   }

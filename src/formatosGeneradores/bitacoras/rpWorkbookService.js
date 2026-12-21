@@ -330,6 +330,7 @@ function detectLayout(sheet, { month, year, allowTemplate = false } = {}) {
     footerRow,
     recordsEndRow: footerRow - 1,
     responsibleCell: responsibleCell.address,
+    totalCell: sheet.getCell(footerRow, FIELD_COLUMNS.quantityKg).address,
   };
 }
 
@@ -707,6 +708,28 @@ function isBlankRecord(record) {
   return textEmpty && noCpr && noRaw;
 }
 
+/**
+ * Celda «Total» del cierre (columna E, combinada con la fila del nombre del responsable):
+ * suma de la cantidad generada del mes. Se escribe como fórmula para que Excel la mantenga si
+ * se edita el archivo, con el resultado ya calculado para quien lo lea sin recalcular.
+ */
+function writeTotalKg(sheet, layout) {
+  const column = FIELD_COLUMNS.quantityKg;
+  let total = 0;
+  for (let rowNumber = layout.dataStartRow; rowNumber <= layout.recordsEndRow; rowNumber += 1) {
+    const value = cellValue(sheet.getCell(rowNumber, column));
+    if (typeof value === 'number' && Number.isFinite(value)) total += value;
+  }
+  const cell = sheet.getCell(layout.totalCell);
+  const first = sheet.getCell(layout.dataStartRow, column).address;
+  const last = sheet.getCell(layout.recordsEndRow, column).address;
+  cell.value = { formula: `SUM(${first}:${last})`, result: Math.round(total * 1000) / 1000 };
+  const dataFormat = sheet.getCell(layout.dataStartRow, column).numFmt;
+  if ((!cell.numFmt || cell.numFmt === 'General') && dataFormat && dataFormat !== 'General') {
+    cell.numFmt = dataFormat;
+  }
+}
+
 function writeRpMonth(sheet, { month, year, responsibleTechnicalName, records: inputRecords }) {
   if (!Array.isArray(inputRecords)) {
     throw validationError('records debe ser una lista de registros.');
@@ -766,6 +789,7 @@ function writeRpMonth(sheet, { month, year, responsibleTechnicalName, records: i
     sheet.getCell(layout.responsibleCell),
     responsibleTechnicalName?.trim() ? responsibleTechnicalName : null,
   );
+  writeTotalKg(sheet, layout);
   const verifiedLayout = detectLayout(sheet, { month, year });
   return { layout: verifiedLayout, recordsSaved: records.length };
 }

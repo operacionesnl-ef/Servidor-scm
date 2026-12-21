@@ -271,3 +271,46 @@ test('keeps unrecognized CPR cell values when writing an otherwise edited record
   assert.equal(sheet.getCell('H13').value, 'no reconocido');
   assert.equal(sheet.getCell('C13').value, 'Residuo actualizado');
 });
+
+test('writes the month total in column E of the closing block and keeps it right as rows grow and shrink', async () => {
+  const workbook = await openTemplate();
+  const { sheet } = addMonthSheet(workbook, 3, 2026);
+  const write = (records) => writeRpMonth(sheet, {
+    month: 3, year: 2026, responsibleTechnicalName: 'Responsable RP', records,
+  });
+
+  let result = write([record(1), record(2), { ...record(3), quantityKg: 3.25 }]);
+  assert.equal(result.layout.footerRow, 23);
+  assert.equal(result.layout.totalCell, 'E23');
+  assert.ok(Object.values(sheet._merges).some((merge) => merge.range === 'E23:E24'),
+    'the total cell stays merged with the responsible-name row (E23:E24)');
+  assert.deepEqual(sheet.getCell('E23').value, { formula: 'SUM(E13:E22)', result: 6.25 });
+  assert.equal(sheet.getCell('C23').value, 'Total');
+
+  // Al crecer, el cierre baja una fila y la suma abarca la fila nueva.
+  result = write(Array.from({ length: 11 }, (_, index) => record(index + 1)));
+  assert.equal(result.layout.totalCell, 'E24');
+  assert.deepEqual(sheet.getCell('E24').value, { formula: 'SUM(E13:E23)', result: 66 });
+  assert.equal(sheet.getCell('F25').value, 'Responsable RP');
+
+  // Al reducir registros, la suma refleja solo los que quedan; un valor de texto histórico no suma.
+  result = write([record(4), { ...record(5), rawQuantityKg: 'N/A' }]);
+  assert.deepEqual(sheet.getCell(result.layout.totalCell).value, { formula: 'SUM(E13:E23)', result: 4 });
+
+  // Sin registros la fórmula sigue ahí (ExcelJS no guarda un resultado 0 en caché; Excel y el
+  // visor la calculan al abrir y muestran 0).
+  result = write([]);
+  assert.equal(sheet.getCell(result.layout.totalCell).value.formula, 'SUM(E13:E23)');
+  assert.equal(sheet.getCell(result.layout.totalCell).value.result ?? 0, 0);
+
+  // Sobrevive al guardado real (buffer de Drive) y no altera la lectura de registros.
+  write([record(7), record(8)]);
+  const reloaded = await loadWorkbook(await writeWorkbookBuffer(workbook));
+  const reloadedSheet = reloaded.getWorksheet('Marzo');
+  const layout = detectLayout(reloadedSheet, { month: 3, year: 2026 });
+  assert.equal(reloadedSheet.getCell(layout.totalCell).value.formula, 'SUM(E13:E23)');
+  assert.equal(reloadedSheet.getCell(layout.totalCell).value.result, 15);
+  const month = readRpMonth(reloaded, { year: 2026, month: 3 });
+  assert.equal(month.records.length, 2);
+  assert.equal(month.responsibleTechnicalName, 'Responsable RP');
+});

@@ -142,7 +142,40 @@ function driveInfo(annualWorkbook, metadata) {
     version: String(metadata.version || ''),
     modifiedTime: metadata.modifiedTime || null,
     md5Checksum: metadata.md5Checksum || '',
+    parentFolderId: metadata.parents?.[0] || annualWorkbook.parentFolderId || '',
+    webViewLink: metadata.webViewLink || annualWorkbook.webViewLink || '',
   };
+}
+
+const LAYOUT_INCOMPATIBLE_MESSAGE = 'El formato de esta bitácora no es el del sistema.';
+
+/**
+ * Un error de estructura (RP_LAYOUT_INCOMPATIBLE) significa que el Excel de Drive no sigue la
+ * plantilla rp-v1. Se reescribe con un mensaje entendible y se adjunta dónde está el archivo
+ * para que el usuario pueda abrir su carpeta y corregirlo; el detalle técnico se conserva.
+ */
+function attachWorkbookContext(error, annualWorkbook, metadata) {
+  if (!(error instanceof RpBitacoraError) || error.code !== 'RP_LAYOUT_INCOMPATIBLE') return error;
+  if (error.details?.technicalMessage) return error;
+  const context = annualWorkbook || {};
+  error.details = {
+    ...(error.details || {}),
+    technicalMessage: error.message,
+    fileId: context.fileId || metadata?.id || '',
+    fileName: context.fileName || metadata?.name || '',
+    parentFolderId: metadata?.parents?.[0] || context.parentFolderId || '',
+    webViewLink: metadata?.webViewLink || context.webViewLink || '',
+  };
+  error.message = LAYOUT_INCOMPATIBLE_MESSAGE;
+  return error;
+}
+
+function serializeMonthWithContext(params) {
+  try {
+    return serializeMonth(params);
+  } catch (error) {
+    throw attachWorkbookContext(error, params.annualWorkbook, params.metadata);
+  }
 }
 
 function serializeMonth({
@@ -261,12 +294,16 @@ async function getRpBitacoraMonth({ agencyId, year, month }) {
     };
   }
   const { metadata, workbook } = loaded;
-  const accumulator = needsPreviousCatalog(workbook, year)
-    ? await loadPreviousYearCatalog(drive, assignment, year)
-    : null;
-  return serializeMonth({
-    agencyId, year, month, annualWorkbook, metadata, workbook, accumulator,
-  });
+  try {
+    const accumulator = needsPreviousCatalog(workbook, year)
+      ? await loadPreviousYearCatalog(drive, assignment, year)
+      : null;
+    return serializeMonth({
+      agencyId, year, month, annualWorkbook, metadata, workbook, accumulator,
+    });
+  } catch (error) {
+    throw attachWorkbookContext(error, annualWorkbook, metadata);
+  }
 }
 
 function finalizeAccumulator(accumulator) {
@@ -352,7 +389,12 @@ async function ensureRpBitacoraMonth({
       const templateWorkbook = findMonthSheet(workbook, month, year)
         ? workbook
         : await loadWorkbook(await getTemplateBuffer());
-      const added = addMonthSheet(workbook, month, year, templateWorkbook);
+      let added;
+      try {
+        added = addMonthSheet(workbook, month, year, templateWorkbook);
+      } catch (error) {
+        throw attachWorkbookContext(error, annualWorkbook, metadata);
+      }
       createdMonth = createdMonth || added.created;
       if (added.created && !createdFile) {
         const saved = await saveWorkbookToDrive(drive, {
@@ -389,7 +431,7 @@ async function ensureRpBitacoraMonth({
         parentFolderId: annualWorkbook.parentFolderId || metadata.parents?.[0] || '',
         mimeType: metadata.mimeType || XLSX_MIME_TYPE,
       },
-      bitacora: serializeMonth({
+      bitacora: serializeMonthWithContext({
         agencyId,
         year,
         month,
@@ -465,18 +507,23 @@ async function saveRpBitacoraMonth({
     if (!replacedFileId) assertDriveVersion(metadata, expectedDriveVersion, lastSave, expectedDriveChecksum);
     let monthCreated = false;
     let sheet = findMonthSheet(workbook, month, year);
-    if (!sheet) {
-      // El mes se consultó como vacío y se crea ahora, en la misma escritura del guardado.
-      const added = addMonthSheet(workbook, month, year, await loadWorkbook(await getTemplateBuffer()));
-      sheet = added.sheet;
-      monthCreated = added.created;
+    let saved;
+    try {
+      if (!sheet) {
+        // El mes se consultó como vacío y se crea ahora, en la misma escritura del guardado.
+        const added = addMonthSheet(workbook, month, year, await loadWorkbook(await getTemplateBuffer()));
+        sheet = added.sheet;
+        monthCreated = added.created;
+      }
+      saved = writeRpMonth(sheet, {
+        month,
+        year,
+        responsibleTechnicalName,
+        records,
+      });
+    } catch (error) {
+      throw attachWorkbookContext(error, annualWorkbook, metadata);
     }
-    const saved = writeRpMonth(sheet, {
-      month,
-      year,
-      responsibleTechnicalName,
-      records,
-    });
     const driveSave = await saveWorkbookToDrive(drive, {
       fileId: annualWorkbook.fileId,
       expectedVersion: replacedFileId ? String(metadata.version || '') : expectedDriveVersion,

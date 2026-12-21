@@ -445,6 +445,45 @@ test('a month read mid-drift saves thanks to the content checksum; real edits st
   );
 });
 
+/** Libro con marzo creado y el encabezado D8 (tipo de envase) alterado: ya no es la plantilla rp-v1. */
+async function buildForeignLayoutBuffer() {
+  const workbook = await loadWorkbook(await buildWorkbookBuffer(2026, { 3: [record('Aceite')] }));
+  findMonthSheet(workbook, 3, 2026).getCell('D8').value = 'Presentación';
+  return writeWorkbookBuffer(workbook);
+}
+
+function isForeignLayoutError(error) {
+  assert.equal(error.code, 'RP_LAYOUT_INCOMPATIBLE');
+  assert.equal(error.status, 422);
+  assert.equal(error.message, 'El formato de esta bitácora no es el del sistema.');
+  assert.equal(error.details.cell, 'D8');
+  assert.match(error.details.technicalMessage, /D8 no coincide con el perfil rp-v1/);
+  assert.equal(error.details.fileId, 'rp-2026');
+  assert.equal(error.details.fileName, 'RP 2026.xlsx');
+  assert.equal(error.details.parentFolderId, 'folder-1');
+  return true;
+}
+
+test('a workbook with a foreign layout explains it and points to its Drive folder on read and save', async (t) => {
+  const files = { 'rp-2026': { name: 'RP 2026.xlsx', version: 4, buffer: await buildForeignLayoutBuffer() } };
+  const drive = createMemoryDrive(files);
+  mockBackend(t, { workbooks: [{ year: 2026, fileId: 'rp-2026', fileName: 'RP 2026.xlsx' }], drive });
+
+  await assert.rejects(getRpBitacoraMonth({ agencyId: 'agency-1', year: 2026, month: 3 }), isForeignLayoutError);
+  await assert.rejects(
+    saveRpBitacoraMonth({
+      agencyId: 'agency-1', year: 2026, month: 3, expectedDriveVersion: '4', records: [record('Aceite')],
+    }),
+    isForeignLayoutError,
+  );
+  assert.equal(drive.calls.update, 0, 'an incompatible workbook is never rewritten');
+
+  // Otro mes sin hoja del mismo libro se sigue abriendo e informa la carpeta del archivo.
+  const april = await getRpBitacoraMonth({ agencyId: 'agency-1', year: 2026, month: 4 });
+  assert.equal(april.exists, false);
+  assert.equal(april.drive.parentFolderId, 'folder-1');
+});
+
 test('isSameContent requires a well-formed checksum identical to the current one', () => {
   const { isSameContent } = require('../src/formatosGeneradores/bitacoras/bitacoraDriveStore');
   const md5 = '0358d76995422b564853451212548d4c';
