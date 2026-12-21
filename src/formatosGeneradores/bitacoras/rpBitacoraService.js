@@ -4,6 +4,7 @@ const Agency = require('../../models/Agency');
 const googleDrive = require('../../config/googleDrive');
 const {
   XLSX_MIME_TYPE,
+  GOOGLE_SHEET_MIME_TYPE,
   createBitacoraDriveStore,
   readTemplateBuffer,
   withWriteLock,
@@ -81,8 +82,8 @@ async function uploadNewAnnualWorkbook(drive, { agencyId, agency, year, month, f
   const fileName = getAnnualFileName(year, agency);
   const existing = await findDriveFileByName(drive, folder.id, fileName);
   if (existing) {
-    if (existing.mimeType !== XLSX_MIME_TYPE) {
-      throw new RpBitacoraError('Ya existe un archivo anual con ese nombre, pero no es un .xlsx compatible.', {
+    if (existing.mimeType !== XLSX_MIME_TYPE && existing.mimeType !== GOOGLE_SHEET_MIME_TYPE) {
+      throw new RpBitacoraError('Ya existe un archivo anual con ese nombre, pero no es un .xlsx ni una hoja de Google Sheets.', {
         code: 'RP_UNSUPPORTED_WORKBOOK',
         status: 415,
       });

@@ -5,6 +5,7 @@ const DocumentAgencyAssignment = require('../../models/DocumentAgencyAssignment'
 const googleDrive = require('../../config/googleDrive');
 const {
   XLSX_MIME_TYPE,
+  GOOGLE_SHEET_MIME_TYPE,
   createBitacoraDriveStore,
   withWriteLock,
 } = require('./bitacoraDriveStore');
@@ -216,8 +217,8 @@ async function createAnnualWorkbook({
   const fileName = getRmeAnnualFileName(year, agency);
   const existing = await findExistingYearFile(drive, folder.id, year, fileName, agency.nombre);
   if (existing) {
-    if (existing.mimeType !== XLSX_MIME_TYPE) {
-      throw new RmeBitacoraError('Ya existe un archivo anual con ese nombre, pero no es un .xlsx compatible.', {
+    if (existing.mimeType !== XLSX_MIME_TYPE && existing.mimeType !== GOOGLE_SHEET_MIME_TYPE) {
+      throw new RmeBitacoraError('Ya existe un archivo anual con ese nombre, pero no es un .xlsx ni una hoja de Google Sheets.', {
         code: 'RME_UNSUPPORTED_WORKBOOK',
         status: 415,
       });
