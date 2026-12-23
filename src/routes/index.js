@@ -12,6 +12,7 @@ const templateRoutes = require('./templateRoutes');
 const formularioRoutes = require('./formularioRoutes');
 const publicFormRoutes = require('./publicFormRoutes');
 const notificationRoutes = require('./notificationRoutes');
+const profileRoutes = require('./profileRoutes');
 const adminRoutes = require('./adminRoutes');
 const documentLocatorRoutes = require('./documentLocatorRoutes');
 const environmentControlRoutes = require('./environmentControlRoutes');
@@ -40,6 +41,8 @@ router.use(requireAuth, (req, res, next) => {
   const canUpdateOrganizerNotification = isOrganizer
     && req.method === 'PATCH'
     && /^\/notifications\/(?:read|quick\/[^/]+\/hide|[^/]+\/read)$/.test(path);
+  const canManageOwnProfile = (req.method === 'PATCH' && path === '/profile')
+    || (req.method === 'DELETE' && path === '/profile/sessions');
   const canAddOrganizerAgencyNote = isOrganizer
     && req.method === 'POST'
     && /^\/agencies\/[a-f\d]{24}\/notes$/.test(path);
@@ -49,6 +52,7 @@ router.use(requireAuth, (req, res, next) => {
   if (isOrganizer
     && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
     && !canUpdateOrganizerNotification
+    && !canManageOwnProfile
     && !canAddOrganizerAgencyNote
     && !canManageOrganizerFlyer) {
     return res.status(403).json({
@@ -67,6 +71,7 @@ router.use('/mail-jobs', requireAuth, denyConsultor, mailJobRoutes);
 router.use('/maillogs', requireAuth, denyConsultor, maillogRoutes);
 router.use('/users', requireAuth, denyConsultor, userRoutes);
 router.use('/notifications', notificationRoutes);
+router.use('/profile', profileRoutes);
 router.use('/admin/documentos', documentLocatorRoutes);
 router.use('/admin/medio-ambiente', environmentControlRoutes);
 router.use('/admin', requireAuth, denyConsultor, adminRoutes);

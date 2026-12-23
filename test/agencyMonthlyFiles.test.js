@@ -12,6 +12,7 @@ const {
   getAgencyMonthlyFilesHistory,
   preserveSystemGeneratedFiles,
   saveAgencyMonthlyFiles,
+  saveAgencyMonthlyFileSource,
   validateMonthlyFiles,
 } = require('../src/controllers/agencyMonthlyFilesController');
 const agencyRoutes = require('../src/routes/agencyRoutes');
@@ -536,4 +537,71 @@ test('migration is dry-run by default and infers periods from file metadata', as
     AgencyMonthlyFiles.collection.updateMany = originalMonthlyCollectionUpdateMany;
     AgencyMonthlyFiles.createIndexes = originalCreateIndexes;
   }
+});
+
+test('stores the chosen source outside the file slots so that syncs cannot erase it', async () => {
+  const originalFindById = Agency.findById;
+  const originalUpdate = AgencyMonthlyFiles.findOneAndUpdate;
+  const agencyId = new mongoose.Types.ObjectId();
+  const userId = new mongoose.Types.ObjectId();
+  const calls = [];
+  Agency.findById = () => ({
+    select() { return this; },
+    lean: async () => ({ _id: agencyId, nombre: 'Agencia Norte', archivos: {} }),
+  });
+  AgencyMonthlyFiles.findOneAndUpdate = (...args) => {
+    calls.push(args);
+    return { lean: async () => ({ period: '2026-12', fuentesPrincipales: { archivo2: 'drive' } }) };
+  };
+  const createResponse = () => ({
+    statusCode: 200,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  });
+  const request = (body, period = '2026-12') => ({
+    params: { id: agencyId.toString(), period }, body, user: { _id: userId },
+  });
+
+  try {
+    const saved = createResponse();
+    await saveAgencyMonthlyFileSource(
+      request({ file: 'archivo2', source: 'drive' }), saved, (error) => { throw error; },
+    );
+    assert.equal(saved.statusCode, 200);
+    assert.equal(saved.body.data.fuentesPrincipales.archivo2, 'drive');
+    assert.deepEqual(calls[0][0], { agencyId, period: '2026-12' });
+    assert.deepEqual(calls[0][1], { $set: { 'fuentesPrincipales.archivo2': 'drive', updatedBy: userId } });
+    assert.equal(calls[0][2].upsert, true);
+
+    for (const [body, period, field] of [
+      [{ file: 'archivo9', source: 'drive' }, '2026-12', 'file'],
+      [{ file: 'archivo2', source: 'otro' }, '2026-12', 'source'],
+      [{ file: 'archivo2', source: 'drive' }, '2026-13', 'period'],
+      [undefined, '2026-12', 'file'],
+    ]) {
+      const rejected = createResponse();
+      await saveAgencyMonthlyFileSource(request(body, period), rejected, (error) => { throw error; });
+      assert.equal(rejected.statusCode, 400);
+      assert.ok(rejected.body.errors[field]);
+    }
+    assert.equal(calls.length, 1);
+  } finally {
+    Agency.findById = originalFindById;
+    AgencyMonthlyFiles.findOneAndUpdate = originalUpdate;
+  }
+});
+
+test('consultants cannot change the principal source', () => {
+  const route = agencyRoutes.stack.find((layer) => (
+    layer.route?.path === '/:id/monthly-files/:period/source' && layer.route.methods.patch
+  )).route;
+  const res = {
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+  let allowed = 0;
+  route.stack[0].handle({ user: { rol: 'consultor' } }, res, () => { allowed += 1; });
+  assert.equal(res.statusCode, 403);
+  route.stack[0].handle({ user: { rol: 'admin' } }, res, () => { allowed += 1; });
+  assert.equal(allowed, 1);
 });

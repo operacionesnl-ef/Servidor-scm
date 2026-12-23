@@ -1,5 +1,4 @@
 const mongoose = require('mongoose');
-const { publishNotificationChange } = require('../services/notificationEvents');
 
 const userSchema = new mongoose.Schema(
   {
@@ -26,13 +25,14 @@ const userSchema = new mongoose.Schema(
     canEditForReports: { type: Boolean, default: false },
     readNotificationIds: { type: [String], default: [] },
     quickViewHiddenNotifications: { type: [String], default: [] },
+    // Hasta cuándo dio por vista la actividad del equipo (solo administradores).
+    activityReadAt: { type: Date },
+    // Temas que no quiere en sus dispositivos; en la campana aparecen igual.
+    mutedPushTopics: { type: [String], default: [] },
     lastPushReminderPeriod: { type: String, default: '' },
     tokenUnico: { type: String, unique: true, sparse: true },
   },
   { timestamps: true }
 );
-
-userSchema.post('findOneAndUpdate', publishNotificationChange);
-userSchema.post('updateOne', publishNotificationChange);
 
 module.exports = mongoose.model('User', userSchema);

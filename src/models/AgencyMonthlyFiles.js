@@ -1,7 +1,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
-const { publishNotificationChange } = require('../services/notificationEvents');
+const { publishPendingChange } = require('../services/notificationEvents');
 
 const monthlyFileSchema = new mongoose.Schema({
   nombre: { type: String, trim: true, maxlength: 255 },
@@ -33,6 +33,8 @@ const monthlyFileSchema = new mongoose.Schema({
   periodMonth: { type: Number, min: 1, max: 12 },
 }, { _id: false });
 
+const principalSource = { type: String, enum: ['drive', 'system'] };
+
 const agencyMonthlyFilesSchema = new mongoose.Schema({
   agencyId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -50,16 +52,24 @@ const agencyMonthlyFilesSchema = new mongoose.Schema({
     archivo3: monthlyFileSchema,
     archivo4: monthlyFileSchema,
   },
+  // Lo que eligió el usuario por formato. Va fuera de `archivos` porque los sincronizadores
+  // y la actualización desde Drive reemplazan cada ficha completa.
+  fuentesPrincipales: {
+    archivo1: principalSource,
+    archivo2: principalSource,
+    archivo3: principalSource,
+    archivo4: principalSource,
+  },
   updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
 }, { timestamps: true });
 
 agencyMonthlyFilesSchema.index({ agencyId: 1, period: 1 }, { unique: true });
 agencyMonthlyFilesSchema.index({ period: 1, agencyId: 1 });
-agencyMonthlyFilesSchema.post('save', publishNotificationChange);
-agencyMonthlyFilesSchema.post('findOneAndUpdate', publishNotificationChange);
-agencyMonthlyFilesSchema.post('updateOne', publishNotificationChange);
-agencyMonthlyFilesSchema.post('updateMany', publishNotificationChange);
-agencyMonthlyFilesSchema.post('deleteOne', publishNotificationChange);
-agencyMonthlyFilesSchema.post('findOneAndDelete', publishNotificationChange);
+agencyMonthlyFilesSchema.post('save', publishPendingChange);
+agencyMonthlyFilesSchema.post('findOneAndUpdate', publishPendingChange);
+agencyMonthlyFilesSchema.post('updateOne', publishPendingChange);
+agencyMonthlyFilesSchema.post('updateMany', publishPendingChange);
+agencyMonthlyFilesSchema.post('deleteOne', publishPendingChange);
+agencyMonthlyFilesSchema.post('findOneAndDelete', publishPendingChange);
 
 module.exports = mongoose.model('AgencyMonthlyFiles', agencyMonthlyFilesSchema);

@@ -251,17 +251,26 @@ async function invalidateStaleGeneratedExcels() {
       },
     },
   );
+  // `nombre`, `driveId` y `ruta` son del archivo de Drive cuando hay uno vinculado: ese no caduca.
   await AgencyMonthlyFiles.updateMany(
-    { 'archivos.archivo2.systemReportId': { $in: reportIds } },
+    { 'archivos.archivo2.systemReportId': { $in: reportIds }, 'archivos.archivo2.mode': 'system' },
     {
       $set: {
         'archivos.archivo2.nombre': '',
         'archivos.archivo2.driveId': '',
         'archivos.archivo2.ruta': '',
+      },
+    },
+  );
+  await AgencyMonthlyFiles.updateMany(
+    { 'archivos.archivo2.systemReportId': { $in: reportIds } },
+    {
+      $set: {
         'archivos.archivo2.generatedExcelStatus': 'not_requested',
         'archivos.archivo2.generatedExcelRevision': 0,
         'archivos.archivo2.generatedExcelError': '',
         'archivos.archivo2.generatedExcelTemplateVersion': '',
+        'archivos.archivo2.systemDriveId': '',
       },
     },
   );

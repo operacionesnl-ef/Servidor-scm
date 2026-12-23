@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const AuthSession = require('../models/AuthSession');
+const { describeDevice } = require('../utils/deviceName');
 
 const SESSION_COOKIE_NAME = '__Host-efcore.session';
 const ABSOLUTE_SESSION_MS = 12 * 60 * 60 * 1000;
@@ -39,15 +40,17 @@ function readSessionCookie(request) {
   }
 }
 
-async function createAuthSession(userEmail, userId) {
+async function createAuthSession(userEmail, userId, userAgent) {
   const token = crypto.randomBytes(32).toString('base64url');
   const now = new Date();
   const absoluteExpiresAt = new Date(now.getTime() + ABSOLUTE_SESSION_MS);
   const expiresAt = new Date(Math.min(now.getTime() + IDLE_SESSION_MS, absoluteExpiresAt.getTime()));
+  const device = describeDevice(userAgent);
 
   await AuthSession.create({
     userEmail,
     userIdString: String(userId),
+    ...(device ? { device } : {}),
     tokenHash: hashSessionToken(token),
     lastActivityAt: now,
     absoluteExpiresAt,
@@ -84,6 +87,26 @@ async function revokeAuthSession(token) {
   await AuthSession.deleteOne({ tokenHash: hashSessionToken(token) });
 }
 
+function getUserSessionFilter(user) {
+  return { userEmail: user.correo, userIdString: String(user._id) };
+}
+
+/** Sesiones vigentes de una persona, de la más reciente a la más antigua. */
+function listAuthSessions(user, now = new Date()) {
+  return AuthSession.find({
+    ...getUserSessionFilter(user), expiresAt: { $gt: now }, absoluteExpiresAt: { $gt: now },
+  }).select('device createdAt lastActivityAt').sort({ lastActivityAt: -1 }).lean();
+}
+
+/** Cierra las sesiones de una persona menos la que está usando. */
+async function revokeOtherAuthSessions(user, currentSessionId) {
+  const { deletedCount } = await AuthSession.deleteMany({
+    ...getUserSessionFilter(user),
+    ...(currentSessionId ? { _id: { $ne: currentSessionId } } : {}),
+  });
+  return deletedCount;
+}
+
 module.exports = {
   ABSOLUTE_SESSION_MS,
   IDLE_SESSION_MS,
@@ -93,6 +116,8 @@ module.exports = {
   getSessionCookieClearOptions,
   getSessionCookieOptions,
   hashSessionToken,
+  listAuthSessions,
   readSessionCookie,
   revokeAuthSession,
+  revokeOtherAuthSessions,
 };

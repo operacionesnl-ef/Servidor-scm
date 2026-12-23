@@ -2,6 +2,17 @@ const mongoose = require('mongoose');
 const ServerEvent = require('../models/ServerEvent');
 const ActivityLog = require('../models/ActivityLog');
 const User = require('../models/User');
+const {
+  SOURCES,
+  buildActivityFilter,
+  buildEventFilter,
+  decodeCursor,
+  listMovements,
+  parseActivityFilters,
+  serializeActivityEntry,
+  serializeServerEvent,
+  summarizeActivity,
+} = require('../services/activityFeed');
 
 async function getServerLogs(req, res, next) {
   const source = req.query.source || 'activity';
@@ -16,17 +27,22 @@ async function getServerLogs(req, res, next) {
     return res.status(400).json({ success: false, message: 'Invalid cursor' });
   }
 
+  const { filters, error: filterError } = parseActivityFilters(req.query);
+  if (filterError) return res.status(400).json({ success: false, message: filterError });
+
   try {
-    const filter = {};
+    const filter = source === 'activity' ? buildActivityFilter(filters) : buildEventFilter(filters);
     if (req.query.cursor) filter._id = { $lt: new mongoose.Types.ObjectId(req.query.cursor) };
     if (source === 'activity') {
       const results = await ActivityLog.find(filter)
         .sort({ _id: -1 })
         .limit(requestedLimit + 1)
-        .select('accion detalle fecha ultimaFecha veces usuarioNombre usuarioCorreo')
+        .select('accion descripcion modulo tipo resultado duracionMs agencyId detalle.method detalle.path '
+          + 'detalle.statusCode detalle.error fecha ultimaFecha veces usuarioNombre usuarioCorreo')
         .lean();
       const hasMore = results.length > requestedLimit;
       const events = results.slice(0, requestedLimit).map((entry) => ({
+        ...serializeActivityEntry(entry),
         id: String(entry._id),
         type: 'request',
         action: entry.accion,
@@ -49,7 +65,7 @@ async function getServerLogs(req, res, next) {
     const results = await ServerEvent.find(filter)
       .sort({ _id: -1 })
       .limit(requestedLimit + 1)
-      .select('e j s c n at u')
+      .select('e j s c n at u level category message agencyId details')
       .lean();
     const hasMore = results.length > requestedLimit;
     const page = results.slice(0, requestedLimit);
@@ -62,6 +78,7 @@ async function getServerLogs(req, res, next) {
       email: user.correo,
     }]));
     const events = page.map((event) => ({
+      ...serializeServerEvent(event),
       id: String(event._id),
       type: event.e,
       at: event.at,
@@ -81,4 +98,36 @@ async function getServerLogs(req, res, next) {
   }
 }
 
-module.exports = { getServerLogs };
+/** Bitácora unificada de movimientos por persona y por sistema. */
+async function getMovements(req, res, next) {
+  const limit = req.query.limit === undefined ? 50 : Number(req.query.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    return res.status(400).json({ message: 'limit debe ser un número entre 1 y 100.' });
+  }
+  if (req.query.source && !Object.hasOwn(SOURCES, req.query.source)) {
+    return res.status(400).json({ message: `source debe ser ${Object.keys(SOURCES).join(', ')}.` });
+  }
+  const cursor = decodeCursor(req.query.cursor);
+  if (!cursor) return res.status(400).json({ message: 'El cursor no es válido.' });
+  const { filters, error } = parseActivityFilters(req.query);
+  if (error) return res.status(400).json({ message: error });
+  try {
+    return res.json(await listMovements({ filters, limit, cursor, source: req.query.source }));
+  } catch (requestError) {
+    return next(requestError);
+  }
+}
+
+async function getActivitySummary(req, res, next) {
+  const days = req.query.days === undefined ? 7 : Number(req.query.days);
+  if (!Number.isInteger(days) || days < 1 || days > 90) {
+    return res.status(400).json({ message: 'days debe ser un número entre 1 y 90.' });
+  }
+  try {
+    return res.json(await summarizeActivity(days));
+  } catch (error) {
+    return next(error);
+  }
+}
+
+module.exports = { getActivitySummary, getMovements, getServerLogs };

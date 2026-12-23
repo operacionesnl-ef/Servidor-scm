@@ -1,77 +1,98 @@
 'use strict';
 
 const Notification = require('../models/Notification');
-const Subscription = require('../models/Subscription');
 const { publishNotificationChange } = require('./notificationEvents');
-const { sendPushToUser } = require('./pushNotificationService');
+const { wakeDelivery } = require('./notificationDelivery');
 const { getAgencyConsultants } = require('../utils/agencyConsultants');
+const { logServerEvent } = require('../utils/serverLogger');
+const { getNotificationInfo } = require('../utils/notificationCatalog');
 
+/** Las fechas terminan en "a.m.": se evita el doble punto al cerrar la frase. */
+function cleanText(text, maxLength) {
+  return text.replace(/([ap]\.\s?m\.)\./g, '$1').slice(0, maxLength);
+}
+
+/**
+ * Guarda un aviso personal. Si su tipo se envía al dispositivo, queda en la cola de entrega
+ * (notificationDelivery.js): así no se pierde si el servidor se reinicia y se agrupa con otros.
+ */
 async function createConsultantNotification({
   consultantId,
   title,
   message,
+  detail,
   notificationType,
   actionUrl,
   agencyId,
+  agencyName,
+  eventAt,
   idempotencyKey,
+  threadKey,
+  actor,
+  severity,
 }) {
   if (!consultantId || !title || !message || !notificationType || !idempotencyKey) return null;
-  let notification;
+  const info = getNotificationInfo(notificationType);
+  const delayMs = info.delay * 1000;
   try {
-    notification = await Notification.findOneAndUpdate(
+    const notification = await Notification.findOneAndUpdate(
       { idempotencyKey },
       {
         $setOnInsert: {
-          title,
-          message,
-          severity: notificationType.includes('cancelled') ? 'high' : 'medium',
+          title: title.slice(0, 160),
+          message: cleanText(message, 2000),
+          ...(detail ? { detail: cleanText(detail, 300) } : {}),
+          severity: severity || info.severity,
           audience: 'personal',
           recipientUserId: consultantId,
           notificationType,
           actionUrl: actionUrl || '/notificaciones',
           ...(agencyId ? { agencyId } : {}),
+          ...(agencyName ? { agencyName: agencyName.slice(0, 200) } : {}),
+          ...(eventAt ? { eventAt } : {}),
+          ...(threadKey ? { threadKey } : {}),
+          ...(actor?.nombre ? { actorName: actor.nombre } : {}),
+          ...(info.push
+            ? { push: { status: 'pending', attempts: 0, dueAt: new Date(Date.now() + delayMs) } }
+            : {}),
           idempotencyKey,
-          createdBy: consultantId,
+          createdBy: actor?._id || consultantId,
         },
       },
       { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
     );
-    publishNotificationChange();
+    publishNotificationChange({ userId: consultantId });
+    if (info.push) wakeDelivery(delayMs);
+    return notification || null;
   } catch (error) {
-    if (error.code === 11000) {
-      try {
-        notification = await Notification.findOne({ idempotencyKey });
-      } catch (lookupError) {
-        console.error('[Notifications] No se pudo recuperar un aviso ya registrado:', lookupError.message);
-        return null;
-      }
-    } else {
-      console.error('[Notifications] No se pudo guardar un aviso personal:', error.message);
+    if (error.code !== 11000) {
+      void logServerEvent('notification_failed', {
+        userId: consultantId,
+        agencyId,
+        message: error.message,
+        notificationType,
+      });
       return null;
     }
   }
-
-  return notification || null;
+  try {
+    return await Notification.findOne({ idempotencyKey });
+  } catch (lookupError) {
+    console.error('[Notifications] No se pudo recuperar un aviso ya registrado:', lookupError.message);
+    return null;
+  }
 }
 
-async function notifyConsultant(payload) {
-  const notification = await createConsultantNotification(payload);
-  if (!notification) return null;
-  try {
-    const hasSubscription = await Subscription.exists({ userId: payload.consultantId });
-    if (hasSubscription) {
-      const result = await sendPushToUser(payload.consultantId, {
-        title: notification.title,
-        body: notification.message,
-        url: notification.actionUrl,
-        tag: `consultant-${notification._id}`,
-      });
-      if (result.sent) return notification;
-    }
-  } catch (error) {
-    console.error('[Push] El aviso quedó guardado, pero no se pudo entregar por Web Push:', error.message);
-  }
-  return notification;
+/** A nadie se le avisa de lo que acaba de hacer: ya lo vio en pantalla. */
+function notifyConsultant(payload) {
+  const actorId = payload.actor?._id;
+  if (actorId && String(actorId) === String(payload.consultantId)) return Promise.resolve(null);
+  return createConsultantNotification(payload);
+}
+
+/** Aviso personal para cualquier usuario, no solo consultores. */
+function notifyUser({ userId, ...payload }) {
+  return notifyConsultant({ ...payload, consultantId: userId });
 }
 
 async function notifyAgencyConsultants(agency, payload) {
@@ -79,10 +100,12 @@ async function notifyAgencyConsultants(agency, payload) {
   return Promise.all(recipients.map(({ id, role }) => {
     const isAuxiliary = role === 'auxiliary';
     return notifyConsultant({
+      agencyName: agency.nombre,
       ...payload,
       consultantId: id,
       title: isAuxiliary ? payload.auxiliaryTitle || `${payload.title} · Auxiliar` : payload.title,
       message: isAuxiliary ? payload.auxiliaryMessage || payload.message : payload.message,
+      detail: isAuxiliary ? payload.auxiliaryDetail || payload.detail : payload.detail,
       notificationType: isAuxiliary
         ? payload.auxiliaryNotificationType || `${payload.notificationType}_auxiliary`
         : payload.notificationType,
@@ -91,8 +114,25 @@ async function notifyAgencyConsultants(agency, payload) {
   }));
 }
 
+/** La persona ya hizo lo que le pedían los avisos de este asunto. */
+async function resolveNotifications({ userId, threadKey }) {
+  try {
+    await Notification.updateMany(
+      { recipientUserId: userId, threadKey, resolvedAt: { $exists: false } },
+      { $set: { resolvedAt: new Date() }, $addToSet: { readBy: userId } },
+      { timestamps: false },
+    );
+    publishNotificationChange({ userId });
+  } catch (error) {
+    // Lo que pidió la persona ya se guardó: solo quedaría el aviso sin cerrar.
+    console.error('[Notifications] No se pudo cerrar un aviso atendido:', error.message);
+  }
+}
+
 module.exports = {
   createConsultantNotification,
   notifyAgencyConsultants,
   notifyConsultant,
+  notifyUser,
+  resolveNotifications,
 };

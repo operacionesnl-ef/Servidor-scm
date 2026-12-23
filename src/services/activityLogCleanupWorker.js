@@ -8,7 +8,13 @@ const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 horas
 
 async function cleanupExpiredActivityLogs(now = new Date()) {
   const cutoff = new Date(now.getTime() - ACTIVITY_LOG_RETENTION_MS);
-  const activity = await ActivityLog.deleteMany({ fecha: { $lt: cutoff } });
+  // Cada registro trae su propia caducidad; la fecha de corte solo aplica a los antiguos sin ella.
+  const activity = await ActivityLog.deleteMany({
+    $or: [
+      { expiresAt: { $lte: now } },
+      { expiresAt: { $exists: false }, fecha: { $lt: cutoff } },
+    ],
+  });
 
   return {
     cutoff,

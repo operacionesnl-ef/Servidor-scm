@@ -10,6 +10,7 @@ const AgencyNote = require('../src/models/AgencyNote');
 const MailJob = require('../src/models/MailJob');
 const AgencyPersonalization = require('../src/models/AgencyPersonalization');
 const CalendarEvent = require('../src/models/CalendarEvent');
+const DocumentAgencyAssignment = require('../src/models/DocumentAgencyAssignment');
 const SentEmail = require('../src/models/SentEmail');
 const User = require('../src/models/User');
 const AgencyHistory = require('../src/models/AgencyHistory');
@@ -23,8 +24,7 @@ const {
 } = require('../src/controllers/agencyMonthlyInspectionController');
 const { appendAgencyNote } = require('../src/controllers/agencyNoteController');
 const { createAgency, validateAgencyInput } = require('../src/controllers/agencyController');
-const pushNotificationService = require('../src/services/pushNotificationService');
-const { dispatchMonthlyInspectionReminders } = require('../src/services/agencyMonthlyInspectionReminders');
+const recoveryService = require('../src/services/recoveryService');
 const { localDateTimeToUtc } = require('../src/services/monthlyRecalendarization');
 
 const originalAgencyHistoryCreate = AgencyHistory.create;
@@ -53,19 +53,6 @@ test('agency input keeps folder references but rejects file slots outside monthl
     status: 'activa',
   });
 
-  test('only administrators can assign or remove the agency responsible consultant', async () => {
-    const res = response();
-    await createAgency({
-      user: { _id: new mongoose.Types.ObjectId(), rol: 'consultor' },
-      body: {
-        nombre: 'Agencia Norte',
-        entidadFederativa: 'Nuevo León',
-        consultantId: new mongoose.Types.ObjectId().toString(),
-      },
-    }, res, (error) => { throw error; });
-    assert.equal(res.statusCode, 403);
-  });
-
   const legacy = validateAgencyInput({
     nombre: 'Agencia Legacy',
     entidadFederativa: 'Nuevo León',
@@ -87,10 +74,23 @@ test('agency input keeps folder references but rejects file slots outside monthl
     archivos: { archivo1: { nombre: 'ANX.pdf', ruta: 'drive-file-id' } },
   }, false);
   assert.ok(fileSlot.errors['archivos.archivo1']);
-  assert.equal(Agency.schema.path('archivos.archivo1'), undefined);
-  assert.equal(AgencyMonthlyFiles.schema.path('archivos.archivo1'), undefined);
+  assert.ok(Agency.schema.path('archivos.archivo1') === undefined);
+  assert.ok(AgencyMonthlyFiles.schema.path('archivos.archivo1') !== undefined);
   assert.equal(Agency.schema.path('consultantId').options.ref, 'User');
   assert.equal(Agency.schema.path('correo').isRequired, false);
+});
+
+test('only administrators can assign or remove the agency responsible consultant', async () => {
+  const res = response();
+  await createAgency({
+    user: { _id: new mongoose.Types.ObjectId(), rol: 'consultor' },
+    body: {
+      nombre: 'Agencia Norte',
+      entidadFederativa: 'Nuevo León',
+      consultantId: new mongoose.Types.ObjectId().toString(),
+    },
+  }, res, (error) => { throw error; });
+  assert.equal(res.statusCode, 403);
 });
 
 test('monthly inspection schema constrains period, authorization and completion states', () => {
@@ -547,6 +547,7 @@ test('monthly visit cannot be marked complete without a linked calendar event', 
   const originalFindOne = AgencyMonthlyInspection.findOne;
   AgencyMonthlyInspection.findOne = async () => ({
     calendarEventId: null,
+    visitStatus: 'scheduled',
   });
   try {
     const res = response();
@@ -689,6 +690,8 @@ test('deleting an agency also removes its calendar and monthly inspection record
     monthlyFilesDeleteMany: AgencyMonthlyFiles.deleteMany,
     noteDeleteMany: AgencyNote.deleteMany,
     personalizationDeleteMany: AgencyPersonalization.deleteMany,
+    assignmentDeleteMany: DocumentAgencyAssignment.deleteMany,
+    saveRecovery: recoveryService.saveRecovery,
   };
   const agencyId = new mongoose.Types.ObjectId();
   const deleted = [];
@@ -707,6 +710,12 @@ test('deleting an agency also removes its calendar and monthly inspection record
   AgencyMonthlyFiles.deleteMany = async () => { deleted.push('monthly-files'); };
   AgencyNote.deleteMany = async () => { deleted.push('notes'); };
   AgencyPersonalization.deleteMany = async () => { deleted.push('personalization'); };
+  DocumentAgencyAssignment.deleteMany = async () => { deleted.push('document-assignment'); };
+  recoveryService.saveRecovery = async (req, entity, id) => {
+    assert.deepEqual(deleted, [], 'el respaldo se guarda antes de borrar');
+    assert.equal(entity, 'Agency');
+    assert.equal(String(id), String(agencyId));
+  };
 
   try {
     const res = response();
@@ -715,7 +724,9 @@ test('deleting an agency also removes its calendar and monthly inspection record
       user: { _id: new mongoose.Types.ObjectId() },
     }, res, (error) => { throw error; });
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(new Set(deleted), new Set(['events', 'inspections', 'monthly-files', 'notes', 'personalization', 'agency']));
+    assert.deepEqual(new Set(deleted), new Set([
+      'events', 'inspections', 'monthly-files', 'notes', 'personalization', 'document-assignment', 'agency',
+    ]));
   } finally {
     Agency.findById = originals.agencyFindById;
     SentEmail.exists = originals.sentEmailExists;
@@ -724,50 +735,7 @@ test('deleting an agency also removes its calendar and monthly inspection record
     AgencyMonthlyFiles.deleteMany = originals.monthlyFilesDeleteMany;
     AgencyNote.deleteMany = originals.noteDeleteMany;
     AgencyPersonalization.deleteMany = originals.personalizationDeleteMany;
-  }
-});
-
-test('monthly pending reminders send once per agency-period across repeated worker runs', async () => {
-  const originals = {
-    agencyFind: Agency.find,
-    inspectionUpdateOne: AgencyMonthlyInspection.updateOne,
-    inspectionFindOneAndUpdate: AgencyMonthlyInspection.findOneAndUpdate,
-    userExists: User.exists,
-    push: pushNotificationService.sendPushToUser,
-  };
-  const agency = {
-    _id: new mongoose.Types.ObjectId(),
-    nombre: 'Agencia Sur',
-    consultantId: new mongoose.Types.ObjectId(),
-  };
-  const claimed = new Set();
-  let pushes = 0;
-  Agency.find = () => ({ select() { return this; }, lean: async () => [agency] });
-  AgencyMonthlyInspection.updateOne = async () => ({ modifiedCount: 1 });
-  AgencyMonthlyInspection.findOneAndUpdate = async (filter) => {
-    const key = `${filter.agencyId}:${filter.period}`;
-    if (claimed.has(key)) return null;
-    claimed.add(key);
-    return { _id: new mongoose.Types.ObjectId() };
-  };
-  User.exists = async () => true;
-  pushNotificationService.sendPushToUser = async () => {
-    pushes += 1;
-    return { total: 1, sent: 1 };
-  };
-  try {
-    const now = new Date('2026-10-14T16:00:00-06:00');
-    const first = await dispatchMonthlyInspectionReminders(now);
-    const second = await dispatchMonthlyInspectionReminders(now);
-    assert.equal(first.dispatched, 1);
-    assert.equal(second.dispatched, 0);
-    assert.equal(pushes, 1);
-    assert.equal(first.period, '2026-10');
-  } finally {
-    Agency.find = originals.agencyFind;
-    AgencyMonthlyInspection.updateOne = originals.inspectionUpdateOne;
-    AgencyMonthlyInspection.findOneAndUpdate = originals.inspectionFindOneAndUpdate;
-    User.exists = originals.userExists;
-    pushNotificationService.sendPushToUser = originals.push;
+    DocumentAgencyAssignment.deleteMany = originals.assignmentDeleteMany;
+    recoveryService.saveRecovery = originals.saveRecovery;
   }
 });

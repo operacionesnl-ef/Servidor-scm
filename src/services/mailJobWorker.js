@@ -8,7 +8,7 @@ const { buildRawMessage } = require('../utils/gmailMessage');
 const { createOrGetPublicDriveCopy, findOrCreateAuxiliaryFolder } = require('./googleDriveService');
 const { logConsoleEvent, logServerEvent } = require('../utils/serverLogger');
 const { logEvent } = require('../utils/consoleLogger');
-const { sendPushToUser } = require('./pushNotificationService');
+const { notifyProcessFinished } = require('./processNotifications');
 const { shouldPauseMailJobs } = require('./resourceMonitor');
 const { getInspectionVisitEmailKey } = require('../utils/inspectionVisitEmail');
 
@@ -376,16 +376,7 @@ async function finishJob(job, status, error = '', event = 'job_finished') {
     job.encryptedGoogleAccessToken = undefined;
   }
   await job.save();
-  try {
-    await sendPushToUser(job.owner, {
-      title: status === 'completed' ? 'Envío de correos completado' : 'El envío de correos tuvo un problema',
-      body: `${job.completed} de ${job.total} correos procesados${error ? `: ${error}` : '.'}`,
-      url: '/historial-correos',
-      tag: `mail-job-${job._id}`,
-    });
-  } catch (pushError) {
-    logEvent('mail_job_push_failed', { jobId: String(job._id), message: pushError.message });
-  }
+  await notifyProcessFinished('mail', job);
   await logServerEvent(event, {
     userId: job.owner,
     jobId: job._id,

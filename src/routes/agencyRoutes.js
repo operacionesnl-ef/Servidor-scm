@@ -8,6 +8,7 @@ const {
   getAgencyMonthlyFiles,
   getAgencyMonthlyFilesHistory,
   saveAgencyMonthlyFiles,
+  saveAgencyMonthlyFileSource,
 } = require('../controllers/agencyMonthlyFilesController');
 const {
   getAgencyEmails,
@@ -120,6 +121,7 @@ router.get('/:id/monthly-records/:period', getMonthlyInspection);
 router.get('/:id/monthly-files/history', getAgencyMonthlyFilesHistory);
 router.get('/:id/monthly-files/:period', getAgencyMonthlyFiles);
 router.put('/:id/monthly-files/:period', requireAdminOrDeveloper, saveAgencyMonthlyFiles);
+router.patch('/:id/monthly-files/:period/source', requireAdminOrDeveloper, saveAgencyMonthlyFileSource);
 router.get('/monthly-records/:period/overview', getMonthlyInspectionOverview);
 router.put('/:id/monthly-records/:period', requireAdminOrDeveloper, updateMonthlyAuthorization);
 router.post('/:id/monthly-records/:period/visit', requireAdminOrDeveloper, scheduleMonthlyVisit);

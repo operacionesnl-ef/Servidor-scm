@@ -2,14 +2,20 @@
 
 const Agency = require('../models/Agency');
 const AgencyMonthlyFiles = require('../models/AgencyMonthlyFiles');
+const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
 const Subscription = require('../models/Subscription');
 const User = require('../models/User');
 const pushNotificationService = require('./pushNotificationService');
 const { getAgencyConsultants } = require('../utils/agencyConsultants');
 const { getMexicoPeriod, getMissingCurrentReportCodes } = require('../utils/notificationUtils');
+const { isDaytime } = require('../utils/pushSchedule');
 
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const RECIPIENT_ROLES = ['admin', 'developer', 'consultor'];
+const MONTHS = [
+  'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+  'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+];
 let lastCheckedPeriod = '';
 let lastCheckedAt = 0;
 let dispatchPromise = null;
@@ -23,23 +29,44 @@ function getPeriodKey(now) {
   };
 }
 
+function addCount(counts, key, field) {
+  const current = counts.get(key) || { files: 0, visits: 0 };
+  counts.set(key, { ...current, [field]: current[field] + 1 });
+}
+
+function buildDigest({ files, visits }, period) {
+  const parts = [
+    files ? `${files} agencia${files === 1 ? '' : 's'} con archivos por actualizar` : '',
+    visits ? `${visits} visita${visits === 1 ? '' : 's'} por realizar` : '',
+  ].filter(Boolean);
+  return {
+    title: `Pendientes de ${MONTHS[period.month - 1]}`,
+    body: `Tienes ${parts.join(' y ')}.`,
+    url: '/notificaciones',
+    tag: `agency-reminder-${period.key}`,
+    type: 'pending_files',
+  };
+}
+
 async function dispatchForPeriod(now, period) {
-  const [agencies, monthlyRecords, users] = await Promise.all([
+  const [agencies, monthlyRecords, completedVisits, users] = await Promise.all([
     Agency.find({ status: 'activa' })
       .select('_id nombre consultantId auxiliaryConsultantId status archivos reviewPeriods')
       .lean(),
     AgencyMonthlyFiles.find({ period: period.key })
       .select('agencyId archivos')
       .lean(),
+    AgencyMonthlyInspection.distinct('agencyId', { period: period.key, visitStatus: 'completed' }),
     User.find({ status: 'activo', rol: { $in: RECIPIENT_ROLES } })
-      .select('_id rol lastPushReminderPeriod')
+      .select('_id rol lastPushReminderPeriod mutedPushTopics')
       .lean(),
   ]);
   const filesByAgency = new Map(monthlyRecords.map((record) => [
     String(record.agencyId),
     record.archivos || {},
   ]));
-  const missingCountsByConsultant = new Map();
+  const visitedAgencyIds = new Set(completedVisits.map(String));
+  const countsByConsultant = new Map();
   let globalMissingCount = 0;
 
   for (const agency of agencies) {
@@ -47,24 +74,24 @@ async function dispatchForPeriod(now, period) {
       ...agency,
       archivos: filesByAgency.get(String(agency._id)) || {},
     };
-    if (!getMissingCurrentReportCodes(agencyWithPeriodFiles, period.year, period.month).length) continue;
-
-    globalMissingCount += 1;
-    for (const consultant of getAgencyConsultants(agency)) {
-      missingCountsByConsultant.set(
-        consultant.id,
-        (missingCountsByConsultant.get(consultant.id) || 0) + 1,
-      );
+    const isMissingFiles = getMissingCurrentReportCodes(
+      agencyWithPeriodFiles, period.year, period.month,
+    ).length > 0;
+    if (isMissingFiles) globalMissingCount += 1;
+    for (const { id } of getAgencyConsultants(agency)) {
+      if (isMissingFiles) addCount(countsByConsultant, id, 'files');
+      if (!visitedAgencyIds.has(String(agency._id))) addCount(countsByConsultant, id, 'visits');
     }
   }
 
   let sent = 0;
   for (const user of users) {
     const userId = user._id;
-    const count = user.rol === 'consultor'
-      ? missingCountsByConsultant.get(String(userId)) || 0
-      : globalMissingCount;
-    if (!count || user.lastPushReminderPeriod === period.key) continue;
+    const counts = user.rol === 'consultor'
+      ? countsByConsultant.get(String(userId)) || { files: 0, visits: 0 }
+      : { files: globalMissingCount, visits: 0 };
+    if ((!counts.files && !counts.visits) || user.lastPushReminderPeriod === period.key) continue;
+    if (user.mutedPushTopics?.includes('pendientes')) continue;
     if (!await Subscription.exists({ userId })) continue;
 
     const claimed = await User.findOneAndUpdate(
@@ -75,12 +102,7 @@ async function dispatchForPeriod(now, period) {
     if (!claimed) continue;
 
     try {
-      const result = await pushNotificationService.sendPushToUser(userId, {
-        title: 'Recordatorio de reportes pendientes',
-        body: `Hay ${count} agencia${count === 1 ? '' : 's'} con reportes pendientes para ${String(period.month).padStart(2, '0')}/${period.year}.`,
-        url: '/notificaciones',
-        tag: `agency-reminder-${period.key}`,
-      });
+      const result = await pushNotificationService.sendPushToUser(userId, buildDigest(counts, period));
       if (result.sent) {
         sent += 1;
       } else {
@@ -101,8 +123,10 @@ async function dispatchForPeriod(now, period) {
   return { sent, period: period.key, pendingAgencies: globalMissingCount };
 }
 
+/** Un solo recordatorio al mes por persona, con todo lo pendiente y siempre de día. */
 function dispatchMonthlyReportReminders(now = new Date()) {
   const period = getPeriodKey(now);
+  if (!isDaytime(now)) return Promise.resolve({ sent: 0, period: period.key, skipped: true });
   if (
     lastCheckedPeriod === period.key
     && now.getTime() - lastCheckedAt < CHECK_INTERVAL_MS

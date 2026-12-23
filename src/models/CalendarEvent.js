@@ -1,7 +1,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
-const { publishNotificationChange } = require('../services/notificationEvents');
+const { publishPendingChange } = require('../services/notificationEvents');
 
 const reminderSchema = new mongoose.Schema({
   enabled: { type: Boolean, default: false },
@@ -70,11 +70,11 @@ calendarEventSchema.index(
     },
   },
 );
-calendarEventSchema.post('save', publishNotificationChange);
-calendarEventSchema.post('findOneAndUpdate', publishNotificationChange);
-calendarEventSchema.post('updateOne', publishNotificationChange);
-calendarEventSchema.post('updateMany', publishNotificationChange);
-calendarEventSchema.post('deleteOne', publishNotificationChange);
-calendarEventSchema.post('findOneAndDelete', publishNotificationChange);
+calendarEventSchema.post('save', publishPendingChange);
+calendarEventSchema.post('findOneAndUpdate', publishPendingChange);
+calendarEventSchema.post('updateOne', publishPendingChange);
+calendarEventSchema.post('updateMany', publishPendingChange);
+calendarEventSchema.post('deleteOne', publishPendingChange);
+calendarEventSchema.post('findOneAndDelete', publishPendingChange);
 
 module.exports = mongoose.model('CalendarEvent', calendarEventSchema);

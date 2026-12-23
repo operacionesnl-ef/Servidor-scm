@@ -78,18 +78,64 @@ El worker se inicia junto con el proceso Node, revisa cambios periódicamente au
 La sincronización inicial encola el mes anterior y el actual, y genera una referencia de los archivos encontrados para resolver movimientos y eliminaciones. El procesamiento de cambios pagina de forma secuencial y reintenta trabajos fallidos hasta tres veces. La rutina compartida de actualización limita el recorrido a profundidad 8 y 5.000 descendientes por agencia; ahora informa un error explícito si esos límites impedirían completar el recorrido, en vez de guardar un resultado incompleto como exitoso. Los eventos se conservan en MongoDB; establece una política de retención antes de que el volumen de auditoría crezca en producción.
 
 ## Actividad y recuperación
-La consola imprime cada solicitud con usuario, ruta, estado, duración y datos de entrada sanitizados; tokens y contraseñas siempre se redactan. MongoDB guarda acciones de todos los usuarios en `ActivityLog`, asociadas al actor. Las lecturas repetidas iguales se agrupan durante un minuto; su contador evita llenar la colección con consultas de sondeo. La auditoría caduca a los 14 días.
+La consola imprime cada solicitud con usuario, ruta, estado, duración y datos de entrada sanitizados; tokens y contraseñas siempre se redactan. MongoDB guarda las acciones de todos los usuarios en `ActivityLog` con descripción legible, módulo, tipo, resultado (`ok`, `rechazado` o `error`), duración y, si falló, la causa. También quedan registradas las descargas y exportaciones. Las lecturas repetidas iguales se agrupan durante un minuto.
 
-`GET /api/activity?limit=50` lista tus acciones y usa `nextCursor` como `cursor`. `GET /api/activity/:id` consulta el detalle. Los borrados de agencias, plantillas y registros de correo incluyen un snapshot; el mismo usuario puede restaurarlo con `POST /api/activity/:id/restore`. Los envíos conservan además su historial detallado en `GET /api/maillogs/job/:jobId`.
+| Ruta | Acceso | Para qué sirve |
+| --- | --- | --- |
+| `GET /api/activity` | cada usuario | Tus acciones |
+| `GET /api/activity/movements` | admin, developer | Bitácora única: acciones de personas, cambios en agencias y eventos del sistema |
+| `GET /api/activity/summary?days=7` | admin, developer | Movimientos por usuario y módulo, y errores más frecuentes |
+| `GET /api/activity/recoverable` | cada usuario; admin y developer ven todo | Papelera: lo eliminado que se puede recuperar |
+| `POST /api/activity/:id/restore` | quien lo eliminó, admin o developer | Restaura un registro con todo lo relacionado |
+| `GET /api/activity/server?source=activity\|events` | developer | Registros completos de solicitudes o eventos |
 
-Solo los registros normales de actividad (`ActivityLog`) se eliminan al cumplir 14 días. La limpieza se ejecuta al iniciar el servidor y cada 24 horas; el índice TTL de MongoDB también elimina registros vencidos. Los eventos del servidor (`ServerEvent`) y el historial de envíos (`MailLog`) no se borran con esta limpieza, por lo que el dashboard puede calcular el mes completo. Los snapshots facilitan recuperar registros borrados por la aplicación, pero no sustituyen los backups de MongoDB para corrupción, borrados directos en la base o incidentes que afecten también a la auditoría.
+`movements` acepta `userId`, `agencyId`, `module`, `outcome`, `level`, `source` (`activity`, `history` o `system`), `from` y `to` (`YYYY-MM-DD`, hora de Ciudad de México), `q`, `limit` y `cursor`. Todos los listados devuelven `nextCursor`, que se envía como `cursor`.
+
+Antes de eliminar una agencia, plantilla, registro de envío, actividad del calendario, nota o etiqueta se guarda un respaldo completo; si no se puede guardar, no se elimina nada. El de una agencia incluye calendario, inspecciones, archivos mensuales, notas, favoritos y asignación documental. Restaurar nunca sobrescribe datos vigentes. Qué se borra y se recupera junto con cada registro se define solo en `src/services/recoveryService.js`.
+
+Las consultas de rutina se eliminan a los 14 días. Los movimientos y los respaldos se conservan 180 días (`ACTIVITY_MOVEMENT_RETENTION_DAYS`) y los eventos del servidor otros 180 (`SERVER_EVENT_RETENTION_DAYS`). El historial de envíos (`MailLog`) no se borra con esta limpieza. Los respaldos no sustituyen los backups de MongoDB para corrupción, borrados directos en la base o incidentes que afecten también a la auditoría.
+
+Para agregar un evento o una ruta nueva a la bitácora, descríbelos en `src/utils/serverEventCatalog.js` y `src/utils/activityCatalog.js`.
+
+## Notificaciones
+`src/utils/notificationCatalog.js` define cada tipo de aviso: tema, icono, botón, prioridad, vigencia, qué hizo la persona que lo provocó (`action`), si pide hacer algo (`needsAction`) y si suena en el dispositivo (`push`, `urgency`, `delay`). Para agregar un tipo, descríbelo ahí.
+
+**Qué ve cada quien**
+
+- Consultores: solo lo suyo (asignaciones, visitas, recordatorios y resultados de sus procesos). Nadie recibe avisos de sus propias acciones.
+- `admin` y `developer`: además, lo que hizo el resto del equipo en los últimos 14 días. Se arma al consultar, en `src/services/teamActivity.js`, a partir de `AgencyHistory` y `ActivityLog`; no se guarda otra copia ni suena en los dispositivos. Nace leído lo que tenga más de 3 días.
+- `pending`: pendientes del mes, calculados al consultar. Desaparecen al completarse y no se eliminan.
+
+**Agrupación**
+
+- Los avisos de una misma visita comparten `threadKey`: se muestra solo el último y los anteriores van en `history`.
+- Tres o más avisos del mismo tipo y día se muestran como uno, con `itemCount` y `relatedItems`. Se agrupan al consultar; lo guardado no cambia. Marcar o eliminar el grupo aplica a todos.
+
+**Rutas**
+
+- `GET /api/notifications`: centro completo. Con `?view=panel`, la versión ligera de la campana.
+- `PATCH /api/notifications/:id/read` y `PATCH /api/notifications/read`: marcar uno o todos.
+- `PATCH /api/notifications/quick/:id/hide`: elimina el aviso de la campana y del centro, solo para quien lo pide, y cancela su push si aún no salía. El documento se conserva hasta su vencimiento.
+
+**Push** (`src/services/notificationDelivery.js`)
+
+- Cada aviso guarda en `push.dueAt` cuándo debe salir y un solo proceso lo toma, aunque haya varios corriendo. Si falla, se reintenta a los 1, 5 y 15 minutos.
+- Lo urgente (recordatorios, cambios y cancelaciones) sale en segundos. Lo demás se junta: máximo un envío cada 10 minutos por persona, de 8:00 a 21:00 de México.
+- No sale si la persona ya leyó o eliminó el aviso, ni si apagó el tema en su perfil (`User.mutedPushTopics`). Los avisos generales no se pueden apagar.
+- El recordatorio de una visita deja de entregarse cuando la visita comienza.
+- Los pendientes se mandan una vez al mes, en un solo resumen por persona (`monthlyReportReminderWorker.js`).
+
+## Perfil
+- `GET /api/profile`: datos de la cuenta, temas de avisos disponibles para su rol, dispositivos con avisos, sesiones abiertas, actividad reciente propia y, para consultores, cuántas agencias tiene a su cargo.
+- `PATCH /api/profile`: cambia solo `telefono` y `mutedPushTopics` de la propia cuenta. El nombre, el correo, el rol y el color se cambian desde la administración de usuarios.
+- `DELETE /api/profile/sessions`: cierra las demás sesiones de la propia cuenta.
 
 ## Herramientas developer
 Las cuentas autenticadas con rol `developer` pueden usar `GET /api/users`, `POST /api/users`, `PATCH /api/users/:id` y `DELETE /api/users/:id` para consultar y administrar accesos, también en producción. La eliminación es lógica y cambia `status` a `inactivo`; no se permite desactivar la propia cuenta ni dejar el sistema sin un developer activo.
 
 El visor consulta `GET /api/activity/server?source=activity&limit=50` para paginar auditorías de solicitudes de todos los usuarios; `source=events` selecciona eventos operativos `ServerEvent`. Ambos feeds aceptan `cursor`. Estas APIs requieren una sesión válida cuyo usuario tenga rol `developer`. La autorización del servidor es obligatoria aunque el frontend también oculte las rutas.
 
-En producción, el frontend consulta cambios de notificaciones cada 10 segundos en lugar de mantener una conexión SSE larga a través del proxy de Netlify, que puede cerrarla con `504`. En desarrollo local se conserva SSE.
+En producción, el frontend consulta los cambios de notificaciones cada 30 segundos y al volver a la pestaña, en lugar de mantener una conexión SSE larga a través del proxy, que puede cerrarla con `504`. En desarrollo local se conserva SSE.
 
 La salida de consola presenta solicitudes HTTP con método, estado, duración y usuario; los eventos de workers muestran estado y progreso en barra cuando hay un total conocido. Los colores se activan en terminales interactivas y pueden controlarse con `NO_COLOR` o `FORCE_COLOR`.
 
@@ -99,7 +145,9 @@ Las rutas `/api/admin/*` requieren `Authorization: Bearer <token>` y una cuenta 
 
 - `GET /api/admin/dashboard?year=2026&month=10`: envíos y agencias del mes UTC. Sin parámetros usa el mes UTC actual. Incluye agencias con envíos, agencias sin un correo válido, campañas, totales enviados/fallidos y dos métricas de archivos: completitud de los campos `nombre`/`ruta` de los cuatro archivos de agencias activas, y porcentaje de archivos en estado `ok` según la última verificación de integridad completada por agencia.
 - `GET /api/admin/system`: memoria y uptime del proceso Node, recursos del host y tamaño/uso de MongoDB. `storageUsagePercentage` es `null` si no se configura el límite; establece `STORAGE_LIMIT_BYTES` en `.env` con un entero positivo para calcularlo. El límite debe corresponder al límite contratado/configurado en tu proveedor.
-- `GET /api/admin/exports`: lista las colecciones Mongoose disponibles para descarga y su número estimado de documentos.
+- `GET /api/admin/database`: mapa de la base. Indica para qué sirve cada colección, cuántos registros tiene y si es normal que esté vacía o ya no se usa. Las colecciones nuevas se describen en `src/services/databaseCatalog.js`.
+- `GET /api/admin/settings` (solo `developer`): todos los ajustes guardados en tablas de un solo registro, con quién y cuándo los cambió y la ruta para editarlos.
+- `GET /api/admin/exports` (solo `admin` y `developer`, igual que todas las descargas): lista las colecciones Mongoose disponibles para descarga y su número estimado de documentos.
 - `GET /api/admin/exports/:collection?format=json|csv`: descarga una colección en JSON (predeterminado) o CSV. Cada petición descarga una colección; consulta primero la lista anterior. Para evitar exportar credenciales, se excluyen hashes/identificadores de acceso de usuarios y tokens de Google cifrados de trabajos.
 
 Ejemplo de React para consultar el dashboard:

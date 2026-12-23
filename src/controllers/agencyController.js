@@ -4,10 +4,7 @@ const Agency = require('../models/Agency');
 const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
 const AgencyMonthlyFiles = require('../models/AgencyMonthlyFiles');
 const ForReport = require('../formatosGeneradores/for/models/ForReport');
-const AgencyNote = require('../models/AgencyNote');
-const AgencyPersonalization = require('../models/AgencyPersonalization');
 const AgencyRefreshJob = require('../models/AgencyRefreshJob');
-const CalendarEvent = require('../models/CalendarEvent');
 const GlobalSetting = require('../models/GlobalSetting');
 const Notification = require('../models/Notification');
 const SentEmail = require('../models/SentEmail');
@@ -22,7 +19,9 @@ const { normalizeEmailList } = require('../utils/emailList');
 const { getMexicoPeriod } = require('../utils/notificationUtils');
 const { logEvent } = require('../utils/consoleLogger');
 const { recordAgencyHistory } = require('../services/agencyHistory');
-const { notifyAgencyConsultants, notifyConsultant } = require('../services/consultantNotifications');
+const recoveryService = require('../services/recoveryService');
+const { notifyAgencyConsultants, notifyConsultant, notifyUser } = require('../services/consultantNotifications');
+const { getActorName } = require('../utils/notificationCatalog');
 const { getAgencyConsultantFilter, getAgencyConsultants } = require('../utils/agencyConsultants');
 
 const AGENCY_SEARCH_PERIOD_SETTING = 'agency-search-period';
@@ -61,10 +60,12 @@ const updateAgencySearchPeriod = async (req, res, next) => {
     if (previous?.year !== year || previous?.month !== month) {
       const label = `${String(month).padStart(2, '0')}/${year}`;
       await Notification.create({
-        title: 'Período de archivos actualizado',
-        message: `El período compartido para buscar y verificar archivos se cambió a ${label}.`,
+        title: `Ahora se trabaja con los archivos de ${label}`,
+        message: `${getActorName(req.user)} cambió el período compartido para buscar y verificar archivos a ${label}.`,
         severity: 'low',
         audience: 'all',
+        notificationType: 'period_changed',
+        actorName: req.user.nombre,
         createdBy: req.user._id,
       });
     }
@@ -126,7 +127,15 @@ const AGENCY_HISTORY_FIELD_LABELS = {
   auxiliaryConsultantId: 'Consultor auxiliar',
   fileNameCode: 'Código de nombre de archivos',
   archivos: 'Archivos asociados',
+  reviewPeriods: 'Períodos de revisión',
 };
+
+/** "teléfono del gerente: 81 1234 5678"; los textos largos solo se mencionan. */
+function describeChange({ label, to }) {
+  const name = label.toLocaleLowerCase('es-MX');
+  if (to === null || to === '') return `${name} (se borró)`;
+  return typeof to === 'string' && to.length <= 60 ? `${name}: ${to}` : name;
+}
 
 function historyValue(value) {
   if (value && typeof value.toObject === 'function') value = value.toObject();
@@ -522,13 +531,12 @@ const getAgencies = async (req, res, next) => {
       const records = await AgencyMonthlyFiles.find({
         agencyId: { $in: agencies.map((agency) => agency._id) },
         period,
-      }).select('agencyId archivos').lean();
-      const filesByAgency = new Map(records.map((record) => [
-        String(record.agencyId),
-        record.archivos || {},
-      ]));
+      }).select('agencyId archivos fuentesPrincipales').lean();
+      const recordsByAgency = new Map(records.map((record) => [String(record.agencyId), record]));
       agencies.forEach((agency) => {
-        agency.periodFiles = filesByAgency.get(String(agency._id)) || {};
+        const record = recordsByAgency.get(String(agency._id));
+        agency.periodFiles = record?.archivos || {};
+        agency.periodFileSources = record?.fuentesPrincipales || {};
       });
     }
     return success(res, agencies, 'Agencies fetched');
@@ -576,14 +584,20 @@ const createAgency = async (req, res, next) => {
       return validationFailure(res, { auxiliaryConsultantId: 'Active consultant not found' });
     }
     const agency = await Agency.create(value);
+    req.auditSubject = agency.nombre;
+    req.auditAgencyId = agency._id;
     await notifyAgencyConsultants(agency, {
-      title: 'Nueva agencia asignada',
-      message: `Se te asignó la agencia ${agency.nombre} como consultor principal. Consulta sus detalles.`,
-      auxiliaryTitle: 'Nueva agencia asignada · Auxiliar',
-      auxiliaryMessage: `Se te asignó la agencia ${agency.nombre} como consultor auxiliar. Consulta sus detalles.`,
+      title: `Te asignaron ${agency.nombre}`,
+      message: `${getActorName(req.user)} creó esta agencia y te asignó como consultor principal.`,
+      detail: 'Agencia nueva · Eres consultor principal',
+      auxiliaryDetail: 'Agencia nueva · Eres consultor auxiliar',
+      auxiliaryTitle: `Te asignaron ${agency.nombre} · Auxiliar`,
+      auxiliaryMessage: `${getActorName(req.user)} creó esta agencia y te asignó como consultor auxiliar.`,
       notificationType: 'agency_assigned',
+      actor: req.user,
       actionUrl: `/agencias/${agency._id}`,
       agencyId: agency._id,
+      threadKey: `assignment:${agency._id}`,
       idempotencyKey: `agency:${agency._id}:assigned:${agency.updatedAt.getTime()}`,
     });
     await recordAgencyHistory({
@@ -711,6 +725,24 @@ const updateAgency = async (req, res, next) => {
               'archivos.archivo2.generatedExcelRevision': 0,
               'archivos.archivo2.generatedExcelError': '',
               'archivos.archivo2.generatedExcelTemplateVersion': '',
+              'archivos.archivo2.systemDriveId': '',
+            },
+          },
+        ),
+        // Con un archivo de Drive vinculado solo caduca el del Sistema.
+        AgencyMonthlyFiles.updateMany(
+          {
+            agencyId: agency._id,
+            'archivos.archivo2.mode': 'drive',
+            'archivos.archivo2.systemReportId': { $nin: ['', null] },
+          },
+          {
+            $set: {
+              'archivos.archivo2.generatedExcelStatus': 'not_requested',
+              'archivos.archivo2.generatedExcelRevision': 0,
+              'archivos.archivo2.generatedExcelError': '',
+              'archivos.archivo2.generatedExcelTemplateVersion': '',
+              'archivos.archivo2.systemDriveId': '',
             },
           },
         ),
@@ -724,6 +756,7 @@ const updateAgency = async (req, res, next) => {
         : [{ field, label: AGENCY_HISTORY_FIELD_LABELS[field], from, to }];
     });
     const notificationKey = `agency:${agency._id}:${agency.updatedAt.getTime()}`;
+    req.auditSubject = agency.nombre;
     const previousAssignments = getAgencyConsultants({
       consultantId: previousValues.consultantId,
       auxiliaryConsultantId: previousValues.auxiliaryConsultantId,
@@ -734,10 +767,6 @@ const updateAgency = async (req, res, next) => {
     const assignmentsChanged = previousAssignments.some(({ id, role }) => nextById.get(id) !== role)
       || nextAssignments.some(({ id, role }) => previousById.get(id) !== role);
     if (assignmentsChanged) {
-      await AgencyMonthlyInspection.updateMany(
-        { agencyId: agency._id, reminderSentAt: { $ne: null } },
-        { $set: { reminderSentAt: null } },
-      );
       await AgencyMonthlyInspection.updateMany(
         {
           agencyId: agency._id,
@@ -758,11 +787,15 @@ const updateAgency = async (req, res, next) => {
       if (nextById.has(id)) continue;
       await notifyConsultant({
         consultantId: id,
-        title: role === 'auxiliary' ? 'Agencia reasignada · Auxiliar' : 'Agencia reasignada',
-        message: `La agencia ${agency.nombre} ya no está asignada a tu cuenta.`,
+        title: `${agency.nombre} ya no está a tu cargo`,
+        message: `${getActorName(req.user)} te quitó como consultor ${role === 'auxiliary' ? 'auxiliar' : 'principal'}. La agencia ya no aparecerá en tu lista.`,
+        detail: 'Ya no aparecerá en tu lista de agencias.',
+        agencyName: agency.nombre,
+        actor: req.user,
         notificationType: 'agency_unassigned',
         actionUrl: '/agencias',
         agencyId: agency._id,
+        threadKey: `assignment:${agency._id}`,
         idempotencyKey: `${notificationKey}:unassigned:${role}:${id}`,
       });
     }
@@ -770,13 +803,15 @@ const updateAgency = async (req, res, next) => {
       if (previousById.get(id) === role) continue;
       await notifyConsultant({
         consultantId: id,
-        title: role === 'auxiliary' ? 'Nueva agencia asignada · Auxiliar' : 'Nueva agencia asignada',
-        message: role === 'auxiliary'
-          ? `Se te asignó la agencia ${agency.nombre} como consultor auxiliar. Consulta sus detalles.`
-          : `Se te asignó la agencia ${agency.nombre} como consultor principal. Consulta sus detalles.`,
+        title: `Te asignaron ${agency.nombre}${role === 'auxiliary' ? ' · Auxiliar' : ''}`,
+        message: `${getActorName(req.user)} te asignó como consultor ${role === 'auxiliary' ? 'auxiliar' : 'principal'}. Revisa sus datos, archivos y visitas.`,
+        detail: `Eres consultor ${role === 'auxiliary' ? 'auxiliar' : 'principal'}`,
+        agencyName: agency.nombre,
+        actor: req.user,
         notificationType: 'agency_assigned',
         actionUrl: `/agencias/${agency._id}`,
         agencyId: agency._id,
+        threadKey: `assignment:${agency._id}`,
         idempotencyKey: `${notificationKey}:assigned:${role}:${id}`,
       });
     }
@@ -786,11 +821,14 @@ const updateAgency = async (req, res, next) => {
       ));
       if (relevantChanges.length) {
         await notifyAgencyConsultants(agency, {
-          title: 'Cambios en una agencia asignada',
-          message: `Se actualizaron datos de ${agency.nombre} que pueden afectar tu trabajo.`,
+          title: `Cambios en ${agency.nombre}`,
+          message: `${getActorName(req.user)} actualizó ${relevantChanges.map(describeChange).join('; ')}.`,
+          detail: relevantChanges.map(describeChange).join(' · '),
+          actor: req.user,
           notificationType: 'agency_updated',
           actionUrl: `/agencias/${agency._id}`,
           agencyId: agency._id,
+          threadKey: `agency-changes:${agency._id}`,
           idempotencyKey: `${notificationKey}:updated`,
         });
       }
@@ -824,6 +862,11 @@ const deleteAgency = async (req, res, next) => {
       });
     }
 
+    // Sin respaldo completo no se borra: si esto falla, la agencia queda intacta.
+    await recoveryService.saveRecovery(req, 'Agency', agency._id, {
+      subject: agency.nombre,
+      agencyId: agency._id,
+    });
     await recordAgencyHistory({
       agencyId: agency._id,
       actor: req.user,
@@ -831,14 +874,7 @@ const deleteAgency = async (req, res, next) => {
       summary: 'Sucursal eliminada',
       details: { name: agency.nombre },
     });
-    req.auditRecovery = { entity: 'Agency', snapshot: agency.toObject({ depopulate: true }) };
-    await Promise.all([
-      CalendarEvent.deleteMany({ agencyId: agency._id }),
-      AgencyMonthlyInspection.deleteMany({ agencyId: agency._id }),
-      AgencyMonthlyFiles.deleteMany({ agencyId: agency._id }),
-      AgencyNote.deleteMany({ agencyId: agency._id }),
-      AgencyPersonalization.deleteMany({ agencyId: agency._id }),
-    ]);
+    await recoveryService.deleteRelated('Agency', agency._id);
     await agency.deleteOne();
     return success(res, { id: agency._id }, 'Agency deleted');
   } catch (err) {
@@ -935,19 +971,26 @@ const refreshAgencyFiles = async (req, res, next) => {
     const drive = google.drive({ version: 'v3', auth });
     const update = await refreshAgencyFromDrive(agency, drive, year, month, folderId?.trim());
     try {
-      const summary = update.summary || {};
-      const period = `${String(month).padStart(2, '0')}/${year}`;
-      const note = update.notices?.[0] || '';
-      await Notification.create({
-        agencyId: agency._id,
-        title: 'Resultado de actualización de archivos',
-        message: summary.missingRequired
-          ? `No se completaron los ${summary.requiredTotal} archivos requeridos para ${agency.nombre} en ${period}.${note ? ` ${note}` : ''}`
-          : `Se localizaron los archivos requeridos de ${agency.nombre} para ${period} (${summary.requiredFound}/${summary.requiredTotal}).${note ? ` ${note}` : ''}`,
-        severity: summary.missingRequired ? 'medium' : 'low',
-        audience: 'all',
-        createdBy: req.user._id,
-      });
+      const { missingRequired, requiredFound, requiredTotal } = update.summary || {};
+      // Solo si falta algo, y a los consultores de la agencia: quien lo pidió ve el resultado en
+      // pantalla. La clave lleva el resultado para no repetir el mismo aviso en cada revisión.
+      if (missingRequired) {
+        const period = `${String(month).padStart(2, '0')}/${year}`;
+        const note = update.notices?.[0] ? ` ${update.notices[0]}` : '';
+        const threadKey = `files:${agency._id}:${year}-${month}`;
+        await Promise.all(getAgencyConsultants(agency).map(({ id }) => notifyUser({
+          userId: id,
+          agencyId: agency._id,
+          agencyName: agency.nombre,
+          title: `Faltan archivos de ${agency.nombre}`,
+          message: `Se encontraron ${requiredFound} de ${requiredTotal} archivos requeridos para ${period}.${note}`,
+          notificationType: 'agency_files_missing',
+          actionUrl: `/agencias/${agency._id}?tab=files`,
+          actor: req.user,
+          threadKey,
+          idempotencyKey: `${threadKey}:${requiredFound}-${requiredTotal}:${id}`,
+        })));
+      }
     } catch (notificationError) {
       logEvent('agency_notification_failed', { message: notificationError.message });
     }

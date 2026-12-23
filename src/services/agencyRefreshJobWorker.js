@@ -4,7 +4,6 @@ const { google } = require('googleapis');
 const Agency = require('../models/Agency');
 const AgencyRefreshJob = require('../models/AgencyRefreshJob');
 const AgencyMonthlyFiles = require('../models/AgencyMonthlyFiles');
-const Notification = require('../models/Notification');
 const { decryptGoogleToken } = require('../utils/mailJobCrypto');
 const {
   FILE_TYPES,
@@ -14,7 +13,7 @@ const { refreshAgencyFromDrive } = require('./agencyDriveRefresh');
 const { inspectAgencyIntegrity } = require('./agencyIntegrityCheck');
 const { logServerEvent } = require('../utils/serverLogger');
 const { logEvent } = require('../utils/consoleLogger');
-const { sendPushToUser } = require('./pushNotificationService');
+const { notifyProcessFinished } = require('./processNotifications');
 const { shouldPauseComplexJobs } = require('./resourceMonitor');
 
 let workerPromise = null;
@@ -179,30 +178,7 @@ async function processJob(job) {
   job.currentName = '';
   job.expiresAt = hasIssues ? null : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   await job.save();
-  const period = `${String(job.month).padStart(2, '0')}/${job.year}`;
-  const processTitle = job.jobType === 'integrity' ? 'Verificación de archivos' : 'Actualización de archivos';
-  const outcome = hasIssues ? 'terminó con incidencias' : 'se completó correctamente';
-  try {
-    await sendPushToUser(job.owner, {
-      title: `${processTitle} ${hasIssues ? 'con incidencias' : 'completada'}`,
-      body: `La ${processTitle.toLocaleLowerCase()} ${outcome} para ${period}: ${job.completed} de ${job.total} agencias procesadas.`,
-      url: '/dashboard',
-      tag: `agency-job-${job._id}`,
-    });
-  } catch (pushError) {
-    logEvent('agency_job_push_failed', { jobId: String(job._id), message: pushError.message });
-  }
-  try {
-    await Notification.create({
-      title: `${processTitle} ${hasIssues ? 'con incidencias' : 'completada'}`,
-      message: `La ${processTitle.toLocaleLowerCase()} ${outcome} para ${period}: ${job.completed} de ${job.total} agencias procesadas.`,
-      severity: hasIssues ? 'medium' : 'low',
-      audience: 'all',
-      createdBy: job.owner,
-    });
-  } catch (notificationError) {
-    logEvent('agency_notification_failed', { message: notificationError.message, jobId: String(job._id) });
-  }
+  await notifyProcessFinished('refresh', job);
   await logServerEvent(job.jobType === 'integrity' ? 'agency_integrity_finished' : 'agency_refresh_finished', {
     userId: job.owner,
     jobId: job._id,
@@ -218,16 +194,7 @@ async function failJob(job, error) {
   job.currentName = '';
   job.expiresAt = null;
   await job.save();
-  try {
-    await sendPushToUser(job.owner, {
-      title: job.jobType === 'integrity' ? 'Falló la verificación de archivos' : 'Falló la actualización de archivos',
-      body: job.error,
-      url: '/dashboard',
-      tag: `agency-job-${job._id}`,
-    });
-  } catch (pushError) {
-    logEvent('agency_job_push_failed', { jobId: String(job._id), message: pushError.message });
-  }
+  await notifyProcessFinished('refresh', job);
   await logServerEvent('agency_refresh_failed', {
     userId: job.owner,
     jobId: job._id,

@@ -7,6 +7,7 @@ const AgencyTag = require('../models/AgencyTag');
 const { AGENCY_TAG_COLORS } = require('../models/AgencyTag');
 const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
+const recoveryService = require('../services/recoveryService');
 const { getAgencyConsultantFilter } = require('../utils/agencyConsultants');
 
 const ROLES = new Set(['developer', 'admin', 'user']);
@@ -269,18 +270,11 @@ const deleteAgencyTag = async (req, res, next) => {
     return res.status(400).json({ success: false, message: 'Invalid tag ID' });
   }
   try {
-    const tag = await AgencyTag.findByIdAndDelete(req.params.tagId);
+    const tag = await AgencyTag.findById(req.params.tagId);
     if (!tag) return res.status(404).json({ success: false, message: 'Tag not found' });
-    await Promise.all([
-      Agency.updateMany(
-        { tags: tag._id },
-        { $pull: { tags: tag._id } },
-      ),
-      AgencyPersonalization.updateMany(
-        { tags: tag._id },
-        { $pull: { tags: tag._id } },
-      ),
-    ]);
+    await recoveryService.saveRecovery(req, 'AgencyTag', tag._id, { subject: tag.name });
+    await tag.deleteOne();
+    await recoveryService.deleteRelated('AgencyTag', tag._id);
     return success(res, { id: String(tag._id) }, 'Agency tag deleted');
   } catch (error) {
     return next(error);

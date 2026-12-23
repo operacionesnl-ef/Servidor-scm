@@ -5,6 +5,43 @@ const ANX = require('../models/ANX');
 const { buildDownloadFileName, TEMPLATE_VERSION } = require('./repExcelGenerator');
 const { hasIndependentDriveFile } = require('../../../utils/monthlyFileSources');
 
+const EMPTY_ANX_REFERENCE = {
+  systemReportId: '',
+  generatedAnxStatus: 'not_requested',
+  generatedAnxError: '',
+  generatedAnxRevision: 0,
+  reportRevision: 0,
+  systemNombre: '',
+  systemDriveId: '',
+  systemRuta: '',
+};
+
+/** Con un ANX de Drive vinculado solo se actualiza la referencia del Sistema; el de Drive se conserva. */
+async function syncAnxBesideDriveFile(report, fileFilter, anxFile, currentFile) {
+  if (!anxFile && currentFile.systemReportId !== report.reportId) return;
+  const reference = anxFile ? {
+    systemReportId: anxFile.systemReportId,
+    generatedAnxStatus: anxFile.generatedAnxStatus,
+    generatedAnxError: anxFile.generatedAnxError,
+    generatedAnxRevision: anxFile.generatedAnxRevision,
+    reportRevision: anxFile.reportRevision,
+    systemNombre: anxFile.nombre,
+    systemDriveId: anxFile.driveId,
+    systemRuta: anxFile.ruta,
+  } : EMPTY_ANX_REFERENCE;
+  await AgencyMonthlyFiles.findOneAndUpdate(
+    fileFilter,
+    {
+      $set: {
+        ...Object.fromEntries(Object.entries({ mode: 'drive', ...reference })
+          .map(([field, value]) => [`archivos.archivo1.${field}`, value])),
+        updatedBy: report.updatedBy || report.createdBy,
+      },
+    },
+    { new: true, runValidators: true },
+  );
+}
+
 async function syncRepReportMonthlyFile(report, { syncExcel = true, syncAnx = true } = {}) {
   const period = report.generalData.inspectionDate.slice(0, 7);
   const anx = await ANX.findOne({ reporteId: report.reportId }).lean();
@@ -66,7 +103,14 @@ async function syncRepReportMonthlyFile(report, { syncExcel = true, syncAnx = tr
       { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
     );
   }
-  if (syncAnx && anxFile) {
+  if (!syncAnx) return;
+  const currentAnx = (await AgencyMonthlyFiles.findOne(fileFilter).select('archivos.archivo1').lean())
+    ?.archivos?.archivo1;
+  if (hasIndependentDriveFile(currentAnx)) {
+    await syncAnxBesideDriveFile(report, fileFilter, anxFile, currentAnx);
+    return;
+  }
+  if (anxFile) {
     const anxFileFilter = {
         agencyId: report.agencyId,
         period,
@@ -87,7 +131,7 @@ async function syncRepReportMonthlyFile(report, { syncExcel = true, syncAnx = tr
       },
       { new: true, runValidators: true },
     );
-  } else if (syncAnx) {
+  } else {
     await AgencyMonthlyFiles.findOneAndUpdate(
       {
         agencyId: report.agencyId,

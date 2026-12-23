@@ -3,7 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
+const ActivityLog = require('../src/models/ActivityLog');
 const Agency = require('../src/models/Agency');
+const AgencyHistory = require('../src/models/AgencyHistory');
 const AgencyMonthlyFiles = require('../src/models/AgencyMonthlyFiles');
 const AgencyMonthlyInspection = require('../src/models/AgencyMonthlyInspection');
 const AgencyRefreshJob = require('../src/models/AgencyRefreshJob');
@@ -18,6 +20,7 @@ const { EventEmitter } = require('node:events');
 const {
   getNotifications,
   hideNotificationFromQuickView,
+  markAllNotificationsRead,
   markNotificationRead,
   publishGlobalNotification,
   streamNotificationEvents,
@@ -97,7 +100,9 @@ test('notification feed limits process visibility to the authenticated user', as
   }
 });
 
-test('notification feed exposes administrative process queries only to admin roles', async () => {
+test('notification feed exposes administrative process queries only to admin roles', async (t) => {
+  t.mock.method(AgencyHistory, 'find', () => listQuery([]));
+  t.mock.method(ActivityLog, 'find', () => listQuery([]));
   const originalMethods = {
     agencyFind: Agency.find,
     monthlyFilesFind: AgencyMonthlyFiles.find,
@@ -276,7 +281,8 @@ test('quick notification feed includes every unread item and only three visible 
     assert.equal(res.body.items.filter((item) => !item.read).length, 1);
     assert.equal(res.body.items.filter((item) => item.read).length, 3);
     assert.equal(res.body.items.some((item) => item.id === '507f1f77bcf86cd799439001'), false);
-    assert.equal(res.body.unreadCount, 2);
+    // Lo eliminado ya no cuenta como pendiente de leer.
+    assert.equal(res.body.unreadCount, 1);
   } finally {
     Agency.find = originalMethods.agencyFind;
     AgencyMonthlyFiles.find = originalMethods.monthlyFilesFind;
@@ -329,6 +335,179 @@ test('notification SSE closes clients that cannot keep up with the stream', asyn
   await new Promise((resolve) => setTimeout(resolve, 1100));
 
   assert.equal(destroyCount, 1);
+});
+
+test('notification SSE only wakes up the people affected by the change', async () => {
+  const open = (user) => {
+    const res = new EventEmitter();
+    res.writes = [];
+    Object.assign(res, {
+      destroyed: false, status: () => res, set: () => res, write: (value) => res.writes.push(value) > 0,
+    });
+    streamNotificationEvents({ user }, res);
+    return res;
+  };
+  const streams = [
+    open({ _id: 'u1', rol: 'consultor' }), open({ _id: 'u2', rol: 'consultor' }), open({ _id: 'u3', rol: 'admin' }),
+  ];
+  const countChanges = () => streams.map(({ writes }) => writes.filter((value) => value.includes('event: change')).length);
+  publishNotificationChange({ userId: 'u1' });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual(countChanges(), [1, 0, 0]);
+  publishNotificationChange({ admins: true });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual(countChanges(), [1, 0, 1]);
+  streams.forEach((res) => res.emit('close'));
+});
+
+test('the bell counts everything unread and summarizes the pending groups', async (t) => {
+  const user = {
+    _id: new mongoose.Types.ObjectId(),
+    rol: 'consultor',
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+  };
+  const notice = (title, createdAt, values = {}) => ({
+    _id: new mongoose.Types.ObjectId(), title, message: 'Detalle', audience: 'personal', recipientUserId: user._id,
+    notificationType: 'visit_reminder', severity: 'high', readBy: [], createdAt: new Date(createdAt), ...values,
+  });
+  let filter;
+  t.mock.method(Agency, 'find', () => listQuery([{ _id: new mongoose.Types.ObjectId(), nombre: 'Norte', status: 'activa' }]));
+  t.mock.method(AgencyMonthlyFiles, 'find', () => listQuery([]));
+  t.mock.method(AgencyMonthlyInspection, 'find', () => listQuery([]));
+  t.mock.method(AgencyRefreshJob, 'find', () => listQuery([]));
+  t.mock.method(MailJob, 'find', () => listQuery([]));
+  t.mock.method(Notification, 'find', (value) => {
+    filter = value;
+    return listQuery([
+      notice('anterior', '2026-12-19T00:00:00Z'),
+      notice('nueva', '2026-12-21T00:00:00Z'),
+      notice('leída', '2026-12-22T00:00:00Z', { readBy: [user._id] }),
+      ...Array.from({ length: 20 }, (_, index) => notice(`antigua ${index}`, '2026-11-01T00:00:00Z', { readBy: [user._id] })),
+    ]);
+  });
+
+  const res = response();
+  await getNotifications({ query: { view: 'panel' }, user }, res, assert.fail);
+  assert.deepEqual(res.body.items.slice(0, 3).map(({ title }) => title), ['leída', 'nueva', 'anterior']);
+  assert.equal(res.body.items.length, 20);
+  assert.equal(res.body.hasMore, true);
+  assert.equal(res.body.pending[0].type, 'pending_files');
+  assert.equal(res.body.pending[0].itemCount, 1);
+  assert.equal(res.body.pending[0].relatedItems, undefined);
+  assert.equal(res.body.unreadCount, 3);
+  // Los avisos generales anteriores a su alta no le aparecen de golpe.
+  assert.deepEqual(filter.$or[0].createdAt, { $gte: user.createdAt });
+});
+
+test('marking everything as read only changes the authenticated user', async (t) => {
+  const updates = [];
+  t.mock.method(User, 'updateOne', async (...args) => { updates.push(args); });
+  const updateMany = t.mock.method(Notification, 'updateMany', async () => ({ modifiedCount: 4 }));
+  const user = { _id: 'u1', rol: 'consultor' };
+
+  const res = response();
+  await markAllNotificationsRead({ user }, res, assert.fail);
+  assert.equal(res.body.updated, 4);
+  assert.deepEqual(updateMany.mock.calls[0].arguments[0].$or, [
+    { audience: 'all' }, { audience: 'personal', recipientUserId: 'u1' },
+  ]);
+  const { year, month } = getMexicoPeriod(new Date());
+  const period = `${year}-${String(month).padStart(2, '0')}`;
+  assert.deepEqual(updates[0][0], { _id: 'u1' });
+  assert.ok(updates[0][1].$set.activityReadAt instanceof Date);
+  assert.deepEqual(updates[0][1].$addToSet.readNotificationIds.$each, [
+    `pending_files:consultant:u1:${period}`, `pending_schedule:consultant:u1:${period}`,
+  ]);
+});
+
+test('administrators see what others did, can read it and it stops counting', async (t) => {
+  const admin = { _id: new mongoose.Types.ObjectId(), rol: 'admin', createdAt: new Date('2026-01-01T00:00:00Z') };
+  const actorId = new mongoose.Types.ObjectId();
+  const agencyId = new mongoose.Types.ObjectId();
+  const entry = {
+    _id: new mongoose.Types.ObjectId(), agencyId, actorId, actorName: 'Carlos', action: 'monthly_visit_completed',
+    details: { period: '2026-12' }, createdAt: new Date(),
+  };
+  let historyFilter;
+  t.mock.method(Agency, 'find', (filter) => listQuery(filter._id ? [{ _id: agencyId, nombre: 'Norte' }] : []));
+  t.mock.method(User, 'find', () => listQuery([{ _id: actorId, nombre: 'Carlos Ruiz', color: '#123456' }]));
+  t.mock.method(AgencyMonthlyFiles, 'find', () => listQuery([]));
+  t.mock.method(AgencyRefreshJob, 'find', () => listQuery([]));
+  t.mock.method(MailJob, 'find', () => listQuery([]));
+  t.mock.method(Notification, 'find', () => listQuery([]));
+  t.mock.method(ActivityLog, 'find', () => listQuery([]));
+  t.mock.method(AgencyHistory, 'find', (filter) => {
+    historyFilter = filter;
+    return listQuery([entry]);
+  });
+  const update = t.mock.method(User, 'updateOne', async () => ({}));
+  const load = async (user) => {
+    const res = response();
+    await getNotifications({ query: { view: 'panel' }, user }, res, assert.fail);
+    return res.body;
+  };
+
+  const panel = await load(admin);
+  const [item] = panel.items;
+  assert.deepEqual(historyFilter.actorId, { $ne: admin._id });
+  assert.equal(item.title, 'Carlos Ruiz realizó la visita a Norte');
+  assert.equal(item.actorColor, '#123456');
+  assert.equal(item.actionUrl, `/agencias/${agencyId}?tab=inspections`);
+  assert.equal(panel.unreadCount, 1);
+
+  const res = response();
+  await markNotificationRead({ params: { id: item.id }, user: admin }, res, assert.fail);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(update.mock.calls[0].arguments, [
+    { _id: admin._id, readNotificationIds: { $ne: item.id } },
+    { $push: { readNotificationIds: { $each: [item.id], $slice: -500 } } },
+  ]);
+  assert.equal((await load({ ...admin, readNotificationIds: [item.id] })).unreadCount, 0);
+  const afterDeleting = await load({ ...admin, quickViewHiddenNotifications: [item.id] });
+  assert.equal(afterDeleting.unreadCount, 0);
+  assert.equal(afterDeleting.items.length, 0);
+});
+
+test('reading the latest notice of a visit also settles the previous ones', async (t) => {
+  t.mock.method(Notification, 'findOneAndUpdate', async () => ({ threadKey: 'visit:1' }));
+  const updateMany = t.mock.method(Notification, 'updateMany', async () => ({}));
+  await markNotificationRead({
+    params: { id: '507f1f77bcf86cd799439011' }, user: { _id: 'u1', rol: 'consultor' },
+  }, response(), assert.fail);
+  assert.deepEqual(updateMany.mock.calls[0].arguments[0], {
+    audience: 'personal', recipientUserId: 'u1', threadKey: 'visit:1',
+  });
+});
+
+test('deleting a notice removes it with the previous ones about the same visit, only for that person', async (t) => {
+  const user = { _id: 'u1', rol: 'consultor', quickViewHiddenNotifications: [] };
+  const own = { audience: 'personal', recipientUserId: 'u1', threadKey: 'visit:1' };
+  t.mock.method(Notification, 'findOne', () => listQuery({ threadKey: 'visit:1' }));
+  t.mock.method(Notification, 'find', () => listQuery([{ _id: 'anterior' }, { _id: '507f1f77bcf86cd799439011' }]));
+  const update = t.mock.method(User, 'updateOne', async () => ({}));
+  const markRead = t.mock.method(Notification, 'updateMany', async () => ({}));
+  await hideNotificationFromQuickView({ params: { id: '507f1f77bcf86cd799439011' }, user }, response(), assert.fail);
+  assert.deepEqual(update.mock.calls[0].arguments, [
+    { _id: 'u1' }, { $addToSet: { quickViewHiddenNotifications: { $each: ['anterior', '507f1f77bcf86cd799439011'] } } },
+  ]);
+  assert.deepEqual(Notification.find.mock.calls[0].arguments[0], own);
+  assert.deepEqual(markRead.mock.calls[0].arguments[0], own);
+});
+
+test('hiding more items than the limit forgets the oldest ones instead of failing', async (t) => {
+  t.mock.method(Notification, 'findOne', () => listQuery(null));
+  t.mock.method(Notification, 'updateMany', async () => ({}));
+  const update = t.mock.method(User, 'updateOne', async () => ({}));
+  const hidden = Array.from({ length: 1000 }, (_, index) => `reminder:2026-10:${String(index).padStart(24, '0')}`);
+  const res = response();
+  await hideNotificationFromQuickView({
+    params: { id: '507f1f77bcf86cd799439011' }, user: { _id: 'u1', quickViewHiddenNotifications: hidden },
+  }, res, assert.fail);
+  assert.equal(res.statusCode, 200);
+  const saved = update.mock.calls[0].arguments[1].$set.quickViewHiddenNotifications;
+  assert.equal(saved.length, 1000);
+  assert.equal(saved[0], hidden[1]);
+  assert.equal(saved.at(-1), '507f1f77bcf86cd799439011');
 });
 
 test('hiding a quick-view item stores its id only on the authenticated user', async () => {
@@ -448,6 +627,7 @@ test('global announcement endpoint validates and persists developer notices', as
       body: 'Hoy a las 22:00',
       url: '/notificaciones',
       tag: 'announcement-notice-id',
+      inFeed: true,
     });
 
     const adminNotice = response();

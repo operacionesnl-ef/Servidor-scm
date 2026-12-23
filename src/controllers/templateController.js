@@ -1,6 +1,8 @@
 const Template = require('../models/Template');
 const { logError } = require('../utils/consoleLogger');
 const { normalizeEmailList } = require('../utils/emailList');
+const recoveryService = require('../services/recoveryService');
+const { setAuditError } = require('../utils/response');
 
 function isValidFileConfiguration(archivosIndividuales, archivosOpcionales) {
   const validCodes = new Set(Template.CODIGOS_ARCHIVOS);
@@ -21,6 +23,7 @@ const getTemplates = async (req, res) => {
     res.json({ ok: true, data: templates });
   } catch (error) {
     logError('No se pudieron cargar las plantillas', error);
+    setAuditError(res, error);
     res.status(500).json({ ok: false, message: 'No se pudieron obtener las plantillas.' });
   }
 };
@@ -46,6 +49,7 @@ const getTemplateByKey = async (req, res) => {
     res.json({ ok: true, data: template });
   } catch (error) {
     logError('No se pudo consultar la plantilla', error);
+    setAuditError(res, error);
     res.status(500).json({ ok: false, message: 'No se pudo obtener la plantilla.' });
   }
 };
@@ -99,12 +103,14 @@ const createTemplate = async (req, res) => {
       activa:               activa !== undefined ? activa : true,
     });
 
+    req.auditSubject = template.nombre;
     res.status(201).json({ ok: true, data: template });
   } catch (error) {
     if (error.code === 11000) {
       return res.status(409).json({ ok: false, message: 'Ya existe una plantilla con esa key.' });
     }
     logError('No se pudo crear la plantilla', error);
+    setAuditError(res, error);
     res.status(500).json({ ok: false, message: 'No se pudo crear la plantilla.' });
   }
 };
@@ -168,25 +174,30 @@ const updateTemplate = async (req, res) => {
       return res.status(404).json({ ok: false, message: 'Plantilla no encontrada.' });
     }
 
+    req.auditSubject = template.nombre;
     res.json({ ok: true, data: template });
   } catch (error) {
     logError('No se pudo actualizar la plantilla', error);
+    setAuditError(res, error);
     res.status(500).json({ ok: false, message: 'No se pudo actualizar la plantilla.' });
   }
 };
 
 const deleteTemplate = async (req, res) => {
   try {
-    const template = await Template.findOneAndDelete({ key: req.params.key.toLowerCase() });
+    const template = await Template.findOne({ key: req.params.key.toLowerCase() });
 
     if (!template) {
       return res.status(404).json({ ok: false, message: 'Plantilla no encontrada.' });
     }
 
-    req.auditRecovery = { entity: 'Template', snapshot: template.toObject({ depopulate: true }) };
+    await recoveryService.saveRecovery(req, 'Template', template._id, { subject: template.nombre });
+    await template.deleteOne();
+    req.auditSubject = template.nombre;
     res.json({ ok: true, message: 'Plantilla eliminada correctamente.' });
   } catch (error) {
     logError('No se pudo eliminar la plantilla', error);
+    setAuditError(res, error);
     res.status(500).json({ ok: false, message: 'No se pudo eliminar la plantilla.' });
   }
 };
@@ -202,9 +213,11 @@ const toggleTemplate = async (req, res) => {
     template.activa = !template.activa;
     await template.save();
 
+    req.auditSubject = template.nombre;
     res.json({ ok: true, data: template });
   } catch (error) {
     logError('No se pudo cambiar el estado de la plantilla', error);
+    setAuditError(res, error);
     res.status(500).json({ ok: false, message: 'No se pudo cambiar el estado de la plantilla.' });
   }
 };

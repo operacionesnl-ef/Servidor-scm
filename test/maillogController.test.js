@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
-const { test } = require('node:test');
+const { afterEach, beforeEach, test } = require('node:test');
 const MailLog = require('../src/models/Maillog');
+const MailJob = require('../src/models/MailJob');
+const Template = require('../src/models/Template');
 const { getMailLogs, getMailLogById } = require('../src/controllers/maillogController');
 
 function createResponse() {
@@ -11,6 +13,21 @@ function createResponse() {
     json(body) { this.body = body; return this; },
   };
 }
+
+// El listado consulta de qué clase es cada envío; por omisión, ninguno es de inspección.
+const originalJobFind = MailJob.find;
+const originalTemplateFind = Template.find;
+const lean = (documents) => ({ select() { return this; }, lean: async () => documents });
+
+beforeEach(() => {
+  MailJob.find = () => lean([]);
+  Template.find = () => lean([]);
+});
+
+afterEach(() => {
+  MailJob.find = originalJobFind;
+  Template.find = originalTemplateFind;
+});
 
 test('history list is scoped to the authenticated sender and returns paginated recipient results', async () => {
   const originalCount = MailLog.countDocuments;
@@ -260,5 +277,56 @@ test('mail-log detail is scoped to regular users but accessible to developers', 
     assert.deepEqual(query, { _id: '507f1f77bcf86cd799439011' });
   } finally {
     MailLog.findOne = originalFindOne;
+  }
+});
+
+test('history tells inspection mails apart and lists the files each agency received', async () => {
+  const originalCount = MailLog.countDocuments;
+  const originalFind = MailLog.find;
+  const base = { sentBy: 'ana@example.com', batchStatus: 'completed', createdAt: new Date(), year: 2026, month: 12 };
+  const recipient = { agencyId: '507f1f77bcf86cd799439012', agencyName: 'Agencia Norte', correo: 'norte@example.com', status: 'sent' };
+  const found = [
+    { ...base, _id: '507f1f77bcf86cd799439021', mailJobId: '507f1f77bcf86cd799439031', templateKey: 'recorrido', templateName: 'Recorrido', recipients: [recipient] },
+    {
+      ...base,
+      _id: '507f1f77bcf86cd799439022',
+      mailJobId: '507f1f77bcf86cd799439032',
+      templateKey: 'ambiental',
+      templateName: 'Ambiental',
+      recipients: [{ ...recipient, attachedFiles: [{ code: 'FOR', driveId: 'drive-1', nombre: 'FOR-12.xlsx' }] }],
+    },
+    // Sin proceso ni plantilla: registro antiguo cuya plantilla se borró.
+    { ...base, _id: '507f1f77bcf86cd799439023', templateKey: 'borrada', templateName: 'Borrada', recipients: [recipient] },
+  ];
+  let jobFilter;
+  let templateFilter;
+  let selected;
+  MailLog.countDocuments = async () => 3;
+  MailLog.find = () => ({
+    sort() { return this; },
+    skip() { return this; },
+    limit() { return this; },
+    select: async (fields) => { selected = fields; return found; },
+  });
+  MailJob.find = (filter) => { jobFilter = filter; return lean([{ _id: '507f1f77bcf86cd799439031' }]); };
+  Template.find = (filter) => { templateFilter = filter; return lean([{ key: 'ambiental', archivosIndividuales: ['FOR'] }]); };
+
+  try {
+    const response = createResponse();
+    await getMailLogs({ user: { correo: 'ana@example.com' }, query: {} }, response);
+
+    assert.equal(response.statusCode, 200);
+    const [inspection, environmental, old] = response.body.data;
+    assert.deepEqual([inspection.isInspection, inspection.fileCodes], [true, []]);
+    assert.deepEqual([environmental.isInspection, environmental.fileCodes], [false, ['FOR']]);
+    assert.deepEqual([old.isInspection, old.fileCodes], [false, []]);
+    assert.deepEqual(environmental.recipients[0].attachedFiles, [{ code: 'FOR', driveId: 'drive-1', nombre: 'FOR-12.xlsx' }]);
+    assert.deepEqual(old.recipients[0].attachedFiles, []);
+    assert.match(selected, /recipients\.attachedFiles/);
+    assert.deepEqual(jobFilter._id.$in, ['507f1f77bcf86cd799439031', '507f1f77bcf86cd799439032']);
+    assert.deepEqual(templateFilter.key.$in, ['recorrido', 'ambiental', 'borrada']);
+  } finally {
+    MailLog.countDocuments = originalCount;
+    MailLog.find = originalFind;
   }
 });

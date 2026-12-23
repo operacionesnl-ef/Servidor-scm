@@ -20,7 +20,8 @@ function response() {
   };
 }
 
-test('the assigned auxiliary confirms attendance and both consultants receive distinct notices', async () => {
+test('the assigned auxiliary confirms attendance and only the other consultant is notified', async (t) => {
+  const resolved = t.mock.method(Notification, 'updateMany', async () => ({}));
   const originals = {
     agencyFindOne: Agency.findOne,
     inspectionFindOne: AgencyMonthlyInspection.findOne,
@@ -68,16 +69,17 @@ test('the assigned auxiliary confirms attendance and both consultants receive di
       user: { _id: auxiliaryId, rol: 'consultor' },
     }, res, (error) => { throw error; });
 
-    const auxiliaryNotice = notices.find(({ recipientUserId }) => (
-      String(recipientUserId) === String(auxiliaryId)
-    ));
     assert.equal(res.statusCode, 200);
     assert.equal(record.attendanceStatus, 'auxiliary');
     assert.equal(String(record.attendanceConfirmedBy), String(auxiliaryId));
-    assert.equal(notices.length, 2);
-    assert.equal(auxiliaryNotice.title, 'Confirmaste la asistencia');
-    assert.match(auxiliaryNotice.message, /consultor auxiliar/);
-    assert.notEqual(notices[0].idempotencyKey, notices[1].idempotencyKey);
+    // La solicitud que recibió deja de estar pendiente.
+    assert.equal(resolved.mock.calls[0].arguments[0].recipientUserId, auxiliaryId);
+    assert.equal(resolved.mock.calls[0].arguments[0].threadKey, `visit:${eventId}`);
+    assert.equal(notices.length, 1);
+    assert.equal(String(notices[0].recipientUserId), String(principalId));
+    assert.equal(notices[0].notificationType, 'visit_attendance_confirmed');
+    assert.equal(notices[0].detail, 'Irá el consultor auxiliar');
+    assert.equal(notices[0].push, undefined);
   } finally {
     Agency.findOne = originals.agencyFindOne;
     AgencyMonthlyInspection.findOne = originals.inspectionFindOne;

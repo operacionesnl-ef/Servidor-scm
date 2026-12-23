@@ -7,7 +7,9 @@ const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
 const User = require('../models/User');
 const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
+const recoveryService = require('../services/recoveryService');
 const { notifyConsultant } = require('../services/consultantNotifications');
+const { formatVisitDate, getActorName } = require('../utils/notificationCatalog');
 const {
   generateMonthlyRecalendarization,
 } = require('../services/monthlyRecalendarization');
@@ -196,60 +198,66 @@ async function getVisitConsultant(event) {
   };
 }
 
-async function notifyVisitChange(event, notification, idempotencySuffix) {
+async function notifyVisitChange(event, notification, idempotencySuffix, actor, { previousStartAt, count } = {}) {
+  // Corregir o borrar una visita que ya pasó no le cambia nada a quien tenía que asistir.
+  if (new Date(event.startAt) < new Date()) return;
   try {
     const recipient = await getVisitConsultant(event);
     if (!recipient) return;
     const inspection = await AgencyMonthlyInspection.findOne({ calendarEventId: event._id })
       .select('attendanceStatus')
       .lean();
-    const date = event.startAt instanceof Date ? event.startAt : new Date(event.startAt);
-    const dateLabel = Number.isNaN(date.getTime())
-      ? 'fecha no disponible'
-      : date.toLocaleString('es-MX', {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-        timeZone: 'America/Mexico_City',
-      });
+    const dateLabel = formatVisitDate(event.startAt);
+    const who = getActorName(actor);
+    const { agencyName } = recipient;
+    const confirmRequest = 'Confirma en Inspecciones si asistirás tú o el consultor principal.';
+    const isMoved = previousStartAt
+      && new Date(previousStartAt).getTime() !== new Date(event.startAt).getTime();
+    const scheduledText = count > 1
+      ? `${who} programó ${count} visitas; la primera es el ${dateLabel}.`
+      : `${who} la programó para el ${dateLabel}.`;
+    const changedText = isMoved
+      ? `${who} la movió. Nueva fecha: ${dateLabel} (antes ${formatVisitDate(previousStartAt)}).`
+      : `${who} la modificó. Fecha: ${dateLabel}.`;
     const messages = {
       scheduled: {
-        title: 'Visita programada',
-        message: `Tu visita a ${recipient.agencyName} está programada para el ${dateLabel}.`,
+        detail: count > 1 ? `${count} fechas; la primera, ${dateLabel}` : dateLabel,
+        title: `${count > 1 ? 'Visitas programadas' : 'Visita programada'}: ${agencyName}`,
+        message: scheduledText,
         type: 'visit_scheduled',
         auxiliaryTitle: inspection
-          ? 'Visita programada · Confirmación pendiente'
-          : 'Visita programada · Auxiliar',
-        auxiliaryMessage: inspection
-          ? `La visita a ${recipient.agencyName} está programada para el ${dateLabel}. Confirma en Inspecciones si asistirás tú o el consultor principal.`
-          : `La visita a ${recipient.agencyName} está programada para el ${dateLabel}.`,
+          ? `Confirma tu asistencia: ${agencyName}`
+          : `Visita programada: ${agencyName} · Auxiliar`,
+        auxiliaryMessage: inspection ? `${scheduledText} ${confirmRequest}` : scheduledText,
         auxiliaryType: inspection ? 'visit_attendance_confirmation' : 'visit_scheduled_auxiliary',
       },
       authorized: {
-        title: 'Visita autorizada',
-        message: `Se autorizó tu visita a ${recipient.agencyName} para el ${dateLabel}.`,
+        detail: dateLabel,
+        title: `Visita autorizada: ${agencyName}`,
+        message: `${who} autorizó tu visita del ${dateLabel}.`,
         type: 'visit_authorized',
-        auxiliaryTitle: 'Visita autorizada · Auxiliar',
-        auxiliaryMessage: `Se autorizó la visita a ${recipient.agencyName} para el ${dateLabel}. Al programarse, recibirás una solicitud para confirmar quién asistirá.`,
+        auxiliaryTitle: `Visita autorizada: ${agencyName} · Auxiliar`,
+        auxiliaryMessage: `${who} autorizó la visita del ${dateLabel}. Al programarse, recibirás una solicitud para confirmar quién asistirá.`,
         auxiliaryType: 'visit_authorized_auxiliary',
       },
       changed: {
-        title: 'Cambio de visita',
-        message: `La visita a ${recipient.agencyName} cambió. Nueva fecha: ${dateLabel}.`,
+        detail: isMoved ? `Nueva fecha: ${dateLabel} · Antes: ${formatVisitDate(previousStartAt)}` : `Fecha: ${dateLabel}`,
+        title: `Cambio de visita: ${agencyName}`,
+        message: changedText,
         type: 'visit_changed',
         auxiliaryTitle: inspection
-          ? 'Cambio de visita · Confirmación pendiente'
-          : 'Cambio de visita · Auxiliar',
-        auxiliaryMessage: inspection
-          ? `La visita a ${recipient.agencyName} cambió y está programada para el ${dateLabel}. Confirma en Inspecciones si asistirás tú o el consultor principal.`
-          : `La visita a ${recipient.agencyName} cambió. Nueva fecha: ${dateLabel}.`,
+          ? `Cambio de visita, confirma tu asistencia: ${agencyName}`
+          : `Cambio de visita: ${agencyName} · Auxiliar`,
+        auxiliaryMessage: inspection ? `${changedText} ${confirmRequest}` : changedText,
         auxiliaryType: inspection ? 'visit_attendance_confirmation' : 'visit_changed_auxiliary',
       },
       cancelled: {
-        title: 'Visita cancelada',
-        message: `La visita a ${recipient.agencyName} del ${dateLabel} fue cancelada.`,
+        detail: `Era el ${dateLabel}. Ya no tienes que asistir.`,
+        title: `Visita cancelada: ${agencyName}`,
+        message: `${who} canceló la visita del ${dateLabel}. Ya no tienes que asistir.`,
         type: 'visit_cancelled',
-        auxiliaryTitle: 'Visita cancelada · Auxiliar',
-        auxiliaryMessage: `La visita a ${recipient.agencyName} del ${dateLabel} fue cancelada.`,
+        auxiliaryTitle: `Visita cancelada: ${agencyName} · Auxiliar`,
+        auxiliaryMessage: `${who} canceló la visita del ${dateLabel}. Ya no tienes que asistir.`,
         auxiliaryType: 'visit_cancelled_auxiliary',
       },
     };
@@ -259,10 +267,15 @@ async function notifyVisitChange(event, notification, idempotencySuffix) {
       return notifyConsultant({
         consultantId: id,
         agencyId: recipient.agencyId,
+        agencyName,
+        eventAt: notification === 'cancelled' ? null : event.startAt,
+        actor,
         actionUrl: recipient.actionUrl,
         title: auxiliary ? content.auxiliaryTitle : content.title,
         message: auxiliary ? content.auxiliaryMessage : content.message,
+        detail: auxiliary ? `${content.detail} · Eres auxiliar` : content.detail,
         notificationType: auxiliary ? content.auxiliaryType : content.type,
+        threadKey: count > 1 ? `visit-series:${event.recurrenceSeriesId}` : `visit:${event._id}`,
         idempotencyKey: `calendar:${event._id}:${idempotencySuffix}:${role}:${id}`,
       });
     }));
@@ -576,7 +589,7 @@ async function createCalendarEvent(req, res, next) {
       createdBy: req.user._id,
       updatedBy: req.user._id,
     });
-    if (event.authorized) await notifyVisitChange(event, 'scheduled', `created:${event.updatedAt.getTime()}`);
+    if (event.authorized) await notifyVisitChange(event, 'scheduled', `created:${event.updatedAt.getTime()}`, req.user);
     await event.populate(POPULATES);
     if (event.agencyId) {
       await recordAgencyHistory({
@@ -641,11 +654,15 @@ async function createCalendarEventSeries(req, res, next) {
     await Promise.all(documents.map((event) => event.validate()));
     const createdEvents = await CalendarEvent.insertMany(documents, { ordered: true });
     if (value.event.authorized) {
-      await Promise.all(createdEvents.map((event) => notifyVisitChange(
-        event,
+      // Una serie es un solo aviso, no uno por cada fecha.
+      const [firstEvent] = createdEvents;
+      await notifyVisitChange(
+        firstEvent,
         'scheduled',
-        `created:${event.updatedAt.getTime()}`,
-      )));
+        `created:${firstEvent.updatedAt.getTime()}`,
+        req.user,
+        { count: createdEvents.length },
+      );
     }
     if (value.event.agencyId) {
       const ruleLabel = recurrence.frequency === 'daily'
@@ -769,7 +786,7 @@ async function updateCalendarEvent(req, res, next) {
       );
     }
     if (previousRecipient && (!nextRecipient || recipientChanged || !event.authorized)) {
-      await notifyVisitChange(previousEvent, 'cancelled', `cancelled:${event.updatedAt.getTime()}`);
+      await notifyVisitChange(previousEvent, 'cancelled', `cancelled:${event.updatedAt.getTime()}`, req.user);
     }
     if (nextRecipient && (recipientChanged || !previousRecipient || scheduleChanged)) {
       const notice = previousEvent.authorized && !recipientChanged
@@ -777,7 +794,9 @@ async function updateCalendarEvent(req, res, next) {
         : previousEvent.authorized
           ? 'scheduled'
           : 'authorized';
-      await notifyVisitChange(event, notice, `${notice}:${event.updatedAt.getTime()}`);
+      await notifyVisitChange(event, notice, `${notice}:${event.updatedAt.getTime()}`, req.user, {
+        previousStartAt: previousEvent.startAt,
+      });
     }
     await event.populate(POPULATES);
     const nextAgencyId = eventAgencyId(event);
@@ -787,7 +806,7 @@ async function updateCalendarEvent(req, res, next) {
       actor: req.user,
       action: 'calendar_event_updated',
       summary: `Se actualizó una actividad: ${event.title || previousTitle}`,
-      details: { eventId: String(event._id), type: event.type, agencyChanged: previousAgencyId !== nextAgencyId },
+      details: { eventId: String(event._id), type: event.type, startAt: event.startAt, agencyChanged: previousAgencyId !== nextAgencyId },
     })));
     return success(res, serializeEvent(event), 'Calendar event updated');
   } catch (error) {
@@ -805,7 +824,11 @@ async function deleteCalendarEvent(req, res, next) {
   try {
     const event = await CalendarEvent.findById(req.params.id);
     if (!event) return res.status(404).json({ success: false, message: 'Calendar event not found' });
-    if (event.authorized) await notifyVisitChange(event, 'cancelled', `deleted:${event.updatedAt.getTime()}`);
+    await recoveryService.saveRecovery(req, 'CalendarEvent', event._id, {
+      subject: event.title,
+      agencyId: event.agencyId,
+    });
+    if (event.authorized) await notifyVisitChange(event, 'cancelled', `deleted:${event.updatedAt.getTime()}`, req.user);
     await event.deleteOne();
     if (event.agencyId) {
       await recordAgencyHistory({

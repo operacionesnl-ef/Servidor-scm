@@ -81,7 +81,7 @@ async function completeGoogleWebLogin(payload, req, res, next) {
       return res.status(403).json({ message: 'This account is not authorized to access the application' });
     }
 
-    const session = await createAuthSession(user.correo, user._id);
+    const session = await createAuthSession(user.correo, user._id, req.headers?.['user-agent']);
     await logServerEvent('session_started', { userId: user._id });
     res.set('Cache-Control', 'no-store, private');
     res.cookie(SESSION_COOKIE_NAME, session.token, getSessionCookieOptions(session.maxAge));

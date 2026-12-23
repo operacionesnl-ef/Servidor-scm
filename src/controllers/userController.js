@@ -144,6 +144,7 @@ const createUser = async (req, res, next) => {
       rol: value.rol || 'user',
       status: value.status || 'activo',
     });
+    req.auditSubject = user.nombre;
     return success(res, publicUser(user), 'User created', 201);
   } catch (err) {
     return sendDatabaseError(err, res, next);
@@ -175,6 +176,7 @@ const updateUser = async (req, res, next) => {
 
     Object.assign(user, value);
     await user.save();
+    req.auditSubject = user.nombre;
     return success(res, publicUser(user), 'User updated');
   } catch (err) {
     return sendDatabaseError(err, res, next);
@@ -196,10 +198,13 @@ const deactivateUser = async (req, res, next) => {
 
     user.status = 'inactivo';
     await user.save();
+    req.auditSubject = user.nombre;
     return success(res, publicUser(user), 'User deactivated');
   } catch (err) {
     return sendDatabaseError(err, res, next);
   }
 };
 
-module.exports = { getUsers, createUser, updateUser, deactivateUser };
+module.exports = {
+  getUsers, createUser, updateUser, deactivateUser, validateUserInput,
+};

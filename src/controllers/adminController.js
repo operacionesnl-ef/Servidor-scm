@@ -7,6 +7,8 @@ const JSZip = require('jszip');
 const { EJSON } = mongoose.mongo.BSON;
 const { getResourceMetrics } = require('../services/resourceMonitor');
 const { getRequestMetricsSnapshot } = require('../services/requestMetrics');
+const { describeDatabase } = require('../services/databaseCatalog');
+const { getSystemSettings } = require('../services/systemSettings');
 const { getActiveResources, getEventLoopStats, getHostInfo, getMongoServerStatus, getProcessCpu } = require('../services/systemTelemetry');
 const GenerationJob = require('../formatosGeneradores/models/GenerationJob');
 const { getGenerationQueueState } = require('../formatosGeneradores/services/generationQueue');
@@ -29,6 +31,9 @@ const SENSITIVE_EXPORT_PATHS = {
   AuthSession: ['tokenHash'],
   MailJob: ['encryptedGoogleAccessToken'],
   AgencyRefreshJob: ['encryptedGoogleAccessToken'],
+  DriveWatchChannel: ['tokenHash'],
+  GoogleDriveOAuthState: ['stateHash'],
+  Subscription: ['keys'],
 };
 
 function getPeriod(query, now = new Date()) {
@@ -276,6 +281,22 @@ async function getSystemServices(req, res, next) {
   }
 }
 
+async function getDatabaseOverview(req, res, next) {
+  try {
+    return res.json(await describeDatabase());
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function getSettingsOverview(req, res, next) {
+  try {
+    return res.json({ settings: await getSystemSettings() });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 function getExportModels() {
   return mongoose.modelNames()
     .map((name) => mongoose.model(name))
@@ -317,9 +338,10 @@ function sanitizeExportDocument(model, document) {
 }
 
 function csvFieldsForModel(model) {
-  const excluded = new Set(SENSITIVE_EXPORT_PATHS[model.modelName] || []);
+  const excluded = SENSITIVE_EXPORT_PATHS[model.modelName] || [];
   return Object.keys(model.schema.paths)
-    .filter((path) => path !== '__v' && !excluded.has(path));
+    .filter((path) => path !== '__v'
+      && !excluded.some((hidden) => path === hidden || path.startsWith(`${hidden}.`)));
 }
 
 function getDocumentValue(document, path) {
@@ -555,6 +577,8 @@ module.exports = {
   getGenerationJobs,
   getSystemMetrics,
   getSystemServices,
+  getDatabaseOverview,
+  getSettingsOverview,
   getExportCollections,
   exportCollection,
   exportFullDatabase,

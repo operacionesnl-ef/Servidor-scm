@@ -1,6 +1,10 @@
 const MailLog = require('../models/Maillog');
+const MailJob = require('../models/MailJob');
+const Template = require('../models/Template');
 const mongoose = require('mongoose');
 const { logError } = require('../utils/consoleLogger');
+const recoveryService = require('../services/recoveryService');
+const { setAuditError } = require('../utils/response');
 
 const MAIL_LOG_STATUSES = new Set(['processing', 'interrupted', 'completed', 'completed-with-errors', 'failed']);
 const MAX_HISTORY_LIMIT = 100;
@@ -21,6 +25,35 @@ function parseHistoryDate(value, field, endOfDay = false) {
   }
   if (endOfDay) date.setUTCDate(date.getUTCDate() + 1);
   return date;
+}
+
+/*
+ * Qué clase de correo es cada envío. Los de inspección se reconocen por la visita de su proceso;
+ * los demás, por los archivos que adjunta la plantilla (sirve también si todos los envíos fallaron).
+ */
+async function getMailKinds(logs) {
+  const jobIds = logs.map((log) => log.mailJobId).filter(Boolean);
+  const templateKeys = [...new Set(logs.map((log) => log.templateKey).filter(Boolean))];
+  const [inspectionJobs, templates] = await Promise.all([
+    jobIds.length
+      ? MailJob.find({
+        _id: { $in: jobIds },
+        $or: [
+          { inspectionVisitKey: { $exists: true } },
+          { 'recipients.inspectionVisitKey': { $exists: true } },
+        ],
+      }).select('_id').lean()
+      : [],
+    templateKeys.length
+      ? Template.find({ key: { $in: templateKeys } }).select('key archivosIndividuales').lean()
+      : [],
+  ]);
+  const inspectionJobIds = new Set(inspectionJobs.map((job) => String(job._id)));
+  const codesByTemplate = new Map(templates.map((template) => [template.key, template.archivosIndividuales || []]));
+  return (log) => ({
+    isInspection: Boolean(log.mailJobId) && inspectionJobIds.has(String(log.mailJobId)),
+    fileCodes: codesByTemplate.get(log.templateKey) || [],
+  });
 }
 
 function serializeHistoryLog(log, user) {
@@ -69,6 +102,7 @@ function serializeHistoryLog(log, user) {
       status: recipient.status,
       error: recipient.error || '',
       retryable: Boolean(recipient.retryable),
+      attachedFiles: (recipient.attachedFiles || []).map(({ code, driveId, nombre }) => ({ code, driveId, nombre })),
     })),
   };
 }
@@ -147,6 +181,7 @@ async function createMailLog(req, res) {
     res.status(201).json(log);
   } catch (err) {
     logError('No se pudo guardar el historial de envío', err);
+    setAuditError(res, err);
     res.status(500).json({ error: err.message || 'No se pudo guardar el log de envío.' });
   }
 }
@@ -237,17 +272,19 @@ async function getMailLogs(req, res) {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(parsedLimit)
-      .select('mailJobId mailJobStatus sentBy templateKey templateName year month asuntoResuelto recipients.agencyId recipients.agencyName recipients.correo recipients.status recipients.error recipients.retryable totalEnviados totalFallidos batchStatus createdAt updatedAt');
+      .select('mailJobId mailJobStatus sentBy templateKey templateName year month asuntoResuelto recipients.agencyId recipients.agencyName recipients.correo recipients.status recipients.error recipients.retryable recipients.attachedFiles totalEnviados totalFallidos batchStatus createdAt updatedAt');
 
+    const getKind = await getMailKinds(logs);
     return res.json({
       total,
       page: parsedPage,
       limit: parsedLimit,
       pages: Math.ceil(total / parsedLimit),
-      data: logs.map((log) => serializeHistoryLog(log, req.user)),
+      data: logs.map((log) => ({ ...serializeHistoryLog(log, req.user), ...getKind(log) })),
     });
   } catch (err) {
     logError('No se pudo listar el historial de envíos', err);
+    setAuditError(res, err);
     return res.status(500).json({ message: 'No se pudieron obtener los logs.' });
   }
 }
@@ -270,6 +307,7 @@ async function getMailLogById(req, res) {
     return res.json(serializeHistoryDetail(log, req.user));
   } catch (err) {
     logError('No se pudo obtener el registro de envío', err);
+    setAuditError(res, err);
     return res.status(500).json({ message: 'No se pudo obtener el registro de envío.' });
   }
 }
@@ -287,6 +325,7 @@ async function getMailLogByJobId(req, res) {
     return res.json(log);
   } catch (err) {
     logError('No se pudo recuperar el historial del envío', err);
+    setAuditError(res, err);
     return res.status(500).json({ error: 'No se pudo recuperar el historial del envío.' });
   }
 }
@@ -321,6 +360,7 @@ async function getMailLogsByAgency(req, res) {
     return res.json({ total, page: parsedPage, pages: Math.ceil(total / parsedLimit), data: logs });
   } catch (err) {
     logError('No se pudo obtener el historial de la agencia', err);
+    setAuditError(res, err);
     res.status(500).json({ error: err.message || 'No se pudo obtener el historial.' });
   }
 }
@@ -337,12 +377,16 @@ async function deleteMailLog(req, res) {
     if (!['admin', 'developer'].includes(req.user.rol)) {
       return res.status(403).json({ message: 'Se requiere acceso de administrador para eliminar un registro.' });
     }
-    const log = await MailLog.findByIdAndDelete(req.params.id);
+    const log = await MailLog.findById(req.params.id);
     if (!log) return res.status(404).json({ error: 'Log no encontrado.' });
-    req.auditRecovery = { entity: 'MailLog', snapshot: log.toObject({ depopulate: true }) };
+    await recoveryService.saveRecovery(req, 'MailLog', log._id, {
+      subject: log.asuntoResuelto || log.templateName,
+    });
+    await log.deleteOne();
     res.json({ message: 'Log eliminado.', id: req.params.id });
   } catch (err) {
     logError('No se pudo eliminar el registro de envío', err);
+    setAuditError(res, err);
     res.status(500).json({ error: err.message || 'No se pudo eliminar el log.' });
   }
 }

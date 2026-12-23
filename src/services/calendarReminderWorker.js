@@ -2,17 +2,25 @@
 
 const CalendarEvent = require('../models/CalendarEvent');
 const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
-const pushNotificationService = require('./pushNotificationService');
+const Notification = require('../models/Notification');
 const { createConsultantNotification } = require('./consultantNotifications');
 const { getAgencyConsultants } = require('../utils/agencyConsultants');
-const { dispatchMonthlyInspectionReminders } = require('./agencyMonthlyInspectionReminders');
+const { ensureMonthlyInspections } = require('./agencyMonthlyInspectionReminders');
 const { dispatchMonthlyReportReminders } = require('./monthlyReportReminderWorker');
 const { logEvent } = require('../utils/consoleLogger');
 
 const CALENDAR_REMINDER_POLL_MS = 60 * 1000;
+const INSPECTION_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const MAX_REMINDER_MINUTES = 525600;
+// "Tu visita comienza ahora" todavía sirve si el servidor tardó unos minutos en revisarlo.
+const VISIT_START_GRACE_MS = 5 * 60 * 1000;
+const RECENT_NOTICE_MS = 30 * 60 * 1000;
+const VISIT_DATE_NOTICES = [
+  'visit_scheduled', 'visit_changed', 'visit_authorized',
+].flatMap((type) => [type, `${type}_auxiliary`]).concat('visit_attendance_confirmation');
 let workerPromise = null;
 let pollTimer = null;
+let lastInspectionCheckAt = 0;
 
 function getDispatchKey(event, userId, minutesBefore) {
   return `${event.startAt.getTime()}:${userId}:${minutesBefore}`;
@@ -30,9 +38,75 @@ function formatTimeUntilVisit(startAt, now) {
     : hourLabel;
 }
 
+function getVisitThreadKey(eventId) {
+  return `visit:${eventId}`;
+}
+
+/** Quien ya confirmó que irá la otra persona no necesita recordatorios de esa visita. */
+function isAttending(role, attendanceStatus) {
+  if (attendanceStatus === 'primary') return role === 'principal';
+  if (attendanceStatus === 'auxiliary') return role === 'auxiliary';
+  return true;
+}
+
+/** Al programar o mover una visita ya se avisó con su fecha: repetirla minutos después sobra. */
+function wasJustNotified(event, userId, now) {
+  return Notification.exists({
+    recipientUserId: userId,
+    threadKey: getVisitThreadKey(event._id),
+    notificationType: { $in: VISIT_DATE_NOTICES },
+    createdAt: { $gte: new Date(now.getTime() - RECENT_NOTICE_MS) },
+  });
+}
+
+function buildReminder(event, { role, agencyName, minutesBefore, attendanceStatus, now }) {
+  const isVisit = event.type === 'agency_visit';
+  if (isVisit && minutesBefore === 0) {
+    const time = event.startAt.toLocaleTimeString('es-MX', {
+      hour: 'numeric', minute: '2-digit', timeZone: 'America/Mexico_City',
+    });
+    return {
+      title: `Tu visita comienza ahora: ${agencyName}`,
+      message: `Es momento de tu visita a ${agencyName}, programada a las ${time}.`,
+      notificationType: 'visit_started',
+    };
+  }
+
+  const visitDate = event.startAt.toLocaleString('es-MX', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    timeZone: 'America/Mexico_City',
+  });
+  if (role === 'auxiliary' && attendanceStatus === 'pending') {
+    return {
+      title: `Confirmación pendiente: ${agencyName}`,
+      message: `${agencyName} tiene una visita programada para el ${visitDate}. Confirma en Inspecciones si asistirás tú o el consultor principal.`,
+      notificationType: 'visit_attendance_confirmation',
+    };
+  }
+
+  const timeUntil = formatTimeUntilVisit(event.startAt, now);
+  if (!isVisit) {
+    return {
+      title: minutesBefore ? `En ${timeUntil}: ${agencyName}` : `Comienza ahora: ${agencyName}`,
+      message: `${agencyName} está programado para el ${visitDate}.`,
+      notificationType: 'calendar_reminder',
+    };
+  }
+  const isVisitToday = event.startAt.toLocaleDateString('es-MX', {
+    timeZone: 'America/Mexico_City',
+  }) === now.toLocaleDateString('es-MX', { timeZone: 'America/Mexico_City' });
+  return {
+    title: `Visita en ${timeUntil}: ${agencyName}`,
+    message: isVisitToday
+      ? `Tienes que ir a ${agencyName}; tienes una visita hoy en ${timeUntil}.`
+      : `Tienes que ir a ${agencyName}; tu visita está programada para el ${visitDate} (en ${timeUntil}).`,
+    notificationType: role === 'auxiliary' ? 'visit_reminder_auxiliary' : 'visit_reminder',
+  };
+}
+
 async function dispatchOneReminder(event, recipient, minutesBefore, now, attendanceStatus) {
   const userId = recipient.id;
-  const isAuxiliary = recipient.role === 'auxiliary';
   const dispatchKey = getDispatchKey(event, userId, minutesBefore);
   const claimed = await CalendarEvent.updateOne(
     {
@@ -41,7 +115,8 @@ async function dispatchOneReminder(event, recipient, minutesBefore, now, attenda
       consultantId: event.consultantId,
       startAt: event.startAt,
       'reminders.enabled': true,
-      'reminders.minutesBefore': minutesBefore,
+      // El aviso de inicio (0) no depende de la lista que eligió el usuario.
+      ...(minutesBefore ? { 'reminders.minutesBefore': minutesBefore } : {}),
       reminderDispatchKeys: { $ne: dispatchKey },
     },
     { $addToSet: { reminderDispatchKeys: dispatchKey } },
@@ -49,64 +124,32 @@ async function dispatchOneReminder(event, recipient, minutesBefore, now, attenda
   if (!claimed.modifiedCount) return false;
 
   try {
+    if (minutesBefore > 0 && await wasJustNotified(event, userId, now)) return false;
     const agency = event.agencyId && typeof event.agencyId === 'object' ? event.agencyId : null;
-    const agencyName = agency?.nombre || event.title || 'tu evento';
-    const visitDate = event.startAt.toLocaleString('es-MX', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZone: 'America/Mexico_City',
-    });
-    const isVisitToday = event.startAt.toLocaleDateString('es-MX', {
-      timeZone: 'America/Mexico_City',
-    }) === now.toLocaleDateString('es-MX', { timeZone: 'America/Mexico_City' });
-    const visitMessage = event.type === 'agency_visit'
-        ? isVisitToday
-          ? `Tienes que ir a ${agencyName}; tienes una visita hoy en ${formatTimeUntilVisit(event.startAt, now)}.`
-          : `Tienes que ir a ${agencyName}; tu visita está programada para el ${visitDate} (en ${formatTimeUntilVisit(event.startAt, now)}).`
-        : `${agencyName} está programado para el ${visitDate}.`;
-    const auxiliaryMessage = attendanceStatus === 'pending'
-      ? `${agencyName} tiene una visita programada para el ${visitDate}. Confirma en Inspecciones si asistirás tú o el consultor principal.`
-      : attendanceStatus
-        ? `${agencyName} tiene una visita programada para el ${visitDate}. La asistencia ya fue confirmada.`
-        : visitMessage;
     const notification = await createConsultantNotification({
+      ...buildReminder(event, {
+        role: recipient.role,
+        agencyName: agency?.nombre || event.title || 'tu evento',
+        minutesBefore,
+        attendanceStatus,
+        now,
+      }),
       consultantId: userId,
-      title: isAuxiliary
-        ? attendanceStatus === 'pending'
-          ? `Confirmación pendiente: ${agencyName}`
-          : `Recordatorio de visita · Auxiliar: ${agencyName}`
-        : `Recordatorio: ${agencyName}`,
-      message: isAuxiliary ? auxiliaryMessage : visitMessage,
-      notificationType: isAuxiliary
-        ? attendanceStatus === 'pending' ? 'visit_attendance_confirmation' : 'visit_reminder_auxiliary'
-        : event.type === 'agency_visit' ? 'visit_reminder' : 'calendar_reminder',
       actionUrl: agency
         ? `/agencias/${agency._id}?tab=inspections`
         : '/calendario',
       agencyId: agency?._id || null,
+      agencyName: agency?.nombre,
+      eventAt: event.startAt,
+      threadKey: getVisitThreadKey(event._id),
       idempotencyKey: `calendar-reminder:${event._id}:${minutesBefore}:${event.startAt.getTime()}:${userId}`,
     });
-    if (!notification) {
-      await CalendarEvent.updateOne(
-        { _id: event._id },
-        { $pull: { reminderDispatchKeys: dispatchKey } },
-      );
-      return false;
-    }
-    const result = await pushNotificationService.sendPushToUser(userId, {
-      title: notification.title,
-      body: notification.message,
-      url: notification.actionUrl,
-      tag: `calendar-reminder-${String(event._id)}-${minutesBefore}-${event.startAt.getTime()}-${userId}`,
-    });
-    if (!result.sent && result.total > 0) {
-      logEvent('calendar_reminder_web_push_not_delivered', {
-        eventId: String(event._id),
-        consultantId: userId,
-        subscriptions: result.total,
-      });
-    }
-    return true;
+    if (notification) return true;
+    await CalendarEvent.updateOne(
+      { _id: event._id },
+      { $pull: { reminderDispatchKeys: dispatchKey } },
+    );
+    return false;
   } catch (error) {
     await CalendarEvent.updateOne(
       { _id: event._id },
@@ -116,13 +159,22 @@ async function dispatchOneReminder(event, recipient, minutesBefore, now, attenda
   }
 }
 
+/** Recordatorio que toca ahora. Si vencieron varios (servidor detenido), basta el más próximo. */
+function getDueOffset(event, now) {
+  const offsets = event.reminders?.minutesBefore || [];
+  const due = (event.type === 'agency_visit' ? [...offsets, 0] : offsets).filter((minutes) => (
+    event.startAt.getTime() - minutes * 60 * 1000 <= now.getTime()
+  ));
+  return due.length ? Math.min(...due) : null;
+}
+
 async function dispatchCalendarReminders(now = new Date()) {
   const latestStartAt = new Date(now.getTime() + MAX_REMINDER_MINUTES * 60 * 1000);
   const events = await CalendarEvent.find({
     authorized: true,
     consultantId: { $ne: null },
     'reminders.enabled': true,
-    startAt: { $gt: now, $lte: latestStartAt },
+    startAt: { $gt: new Date(now.getTime() - VISIT_START_GRACE_MS), $lte: latestStartAt },
   })
     .populate('agencyId', 'nombre consultantId auxiliaryConsultantId')
     .select('_id title type startAt consultantId reminders agencyId')
@@ -133,41 +185,48 @@ async function dispatchCalendarReminders(now = new Date()) {
     .map((event) => event._id);
   const inspectionRecords = agencyVisitIds.length
     ? await AgencyMonthlyInspection.find({ calendarEventId: { $in: agencyVisitIds } })
-      .select('calendarEventId attendanceStatus')
+      .select('calendarEventId attendanceStatus visitStatus')
       .lean()
     : [];
-  const attendanceByEventId = new Map(inspectionRecords.map((record) => [
+  const inspectionByEventId = new Map(inspectionRecords.map((record) => [
     String(record.calendarEventId),
-    record.attendanceStatus,
+    record,
   ]));
   let dispatched = 0;
   for (const event of events) {
     const recipients = event.type === 'agency_visit'
       ? getAgencyConsultants(event.agencyId)
       : event.consultantId ? [{ id: String(event.consultantId), role: 'principal' }] : [];
-    if (!recipients.length) continue;
-    for (const minutesBefore of event.reminders?.minutesBefore || []) {
-      const dueAt = new Date(event.startAt.getTime() - minutesBefore * 60 * 1000);
-      if (dueAt > now) continue;
-      for (const recipient of recipients) {
-        if (await dispatchOneReminder(
-          event,
-          recipient,
-          minutesBefore,
-          now,
-          attendanceByEventId.get(String(event._id)),
-        )) dispatched += 1;
+    const minutesBefore = getDueOffset(event, now);
+    if (minutesBefore === null) continue;
+    const { attendanceStatus, visitStatus } = inspectionByEventId.get(String(event._id)) || {};
+    if (visitStatus === 'completed') continue;
+    for (const recipient of recipients) {
+      if (!isAttending(recipient.role, attendanceStatus)) continue;
+      try {
+        if (await dispatchOneReminder(event, recipient, minutesBefore, now, attendanceStatus)) {
+          dispatched += 1;
+        }
+      } catch (error) {
+        // Se reintenta en la siguiente vuelta; las demás visitas no esperan por esta.
+        logEvent('calendar_reminder_failed', { eventId: String(event._id), message: error.message });
       }
     }
   }
   return { events: events.length, dispatched };
 }
 
+function ensureMonthlyInspectionsIfDue(now = Date.now()) {
+  if (now - lastInspectionCheckAt < INSPECTION_CHECK_INTERVAL_MS) return null;
+  lastInspectionCheckAt = now;
+  return ensureMonthlyInspections();
+}
+
 function runCalendarReminderWorker() {
   if (workerPromise) return workerPromise;
   workerPromise = Promise.all([
     dispatchCalendarReminders(),
-    dispatchMonthlyInspectionReminders(),
+    ensureMonthlyInspectionsIfDue(),
     dispatchMonthlyReportReminders(),
   ])
     .catch((error) => {

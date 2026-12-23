@@ -29,10 +29,8 @@ const { getHealth } = require('./controllers/healthController');
 const { startResourceMonitor } = require('./services/resourceMonitor');
 const { requestMetricsMiddleware } = require('./services/requestMetrics');
 const { allowedOrigins } = require('./config/security');
-const Subscription = require('./models/Subscription');
-
-//  Ajusta esta ruta a donde tengas tu middleware de autenticación JWT
-const authMiddleware = require('./middlewares/requireAuth');
+const { startNotificationDelivery } = require('./services/notificationDelivery');
+const pushRoutes = require('./routes/pushRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -70,101 +68,8 @@ if (!vapidKeys.publicKey || !vapidKeys.privateKey) {
   console.log('[Push] VAPID configurado correctamente');
 }
 
-// ====== RUTAS PUSH (ANTES de /api) ======
-
-// Guardar/actualizar suscripción del dispositivo
-app.post('/api/save-subscription', authMiddleware, async (req, res) => {
-  const { subscription } = req.body;
-  const userId = req.user._id;
-
-  if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
-    return res.status(400).json({ error: 'Suscripción inválida.' });
-  }
-  try {
-    await Subscription.findOneAndUpdate(
-      { endpoint: subscription.endpoint },
-      {
-        endpoint: subscription.endpoint,
-        keys: subscription.keys,
-        expirationTime: subscription.expirationTime ?? null,
-        userId,
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
-
-    res.status(201).json({ message: 'Dispositivo sincronizado.' });
-  } catch (error) {
-    console.error('[Push] Error al guardar suscripción:', error);
-    res.status(500).json({ error: 'Error interno del servidor.' });
-  }
-});
-
-// Eliminar suscripción del dispositivo
-app.post('/api/delete-subscription', authMiddleware, async (req, res) => {
-  const { endpoint } = req.body;
-  if (!endpoint) {
-    return res.status(400).json({ error: 'Falta endpoint.' });
-  }
-  try {
-    await Subscription.deleteOne({ endpoint, userId: req.user._id });
-    res.status(200).json({ message: 'Dispositivo removido con éxito.' });
-  } catch (error) {
-    console.error('[Push] Error al eliminar suscripción:', error);
-    res.status(500).json({ error: 'Error al eliminar dispositivo.' });
-  }
-});
-
-// Enviar notificación a todos los dispositivos de un usuario
-app.post('/api/send-to-user', authMiddleware, async (req, res) => {
-  const { title, body, url } = req.body;
-  const userId = req.user._id;
-
-  const payload = JSON.stringify({
-    title: title || 'Notificación',
-    body: body || 'Tienes un nuevo evento.',
-    url: url || '/dashboard',
-  });
-
-  try {
-    const devices = await Subscription.find({ userId });
-
-    if (devices.length === 0) {
-      return res.status(404).json({ message: 'El usuario no tiene dispositivos activos.' });
-    }
-
-    const results = await Promise.all(devices.map(async (device) => {
-      const pushSubscription = {
-        endpoint: device.endpoint,
-        expirationTime: device.expirationTime,
-        keys: {
-          p256dh: device.keys.p256dh,
-          auth: device.keys.auth,
-        },
-      };
-
-      try {
-        await webpush.sendNotification(pushSubscription, payload);
-        return true;
-      } catch (err) {
-        if (err.statusCode === 410 || err.statusCode === 404) {
-          await Subscription.findByIdAndDelete(device._id);
-        } else {
-          console.error('[Push] Error enviando a device:', device._id, err.statusCode, err.body || err.message);
-        }
-        return false;
-      }
-    }));
-
-    const sentCount = results.filter(Boolean).length;
-    if (sentCount === 0) {
-      return res.status(502).json({ message: 'No se pudo enviar la notificación a ningún dispositivo.' });
-    }
-    res.status(200).json({ message: `Enviado a ${sentCount} de ${devices.length} dispositivos.` });
-  } catch (error) {
-    console.error('[Push] Error global enviando notificaciones:', error);
-    res.status(500).json({ error: 'Error al despachar notificaciones.' });
-  }
-});
+// ====== RUTAS PUSH (antes de la auditoría y de los permisos por rol) ======
+app.use('/api', pushRoutes);
 
 // ====== AUDITORÍA + RUTAS GENERALES ======
 app.use(auditActivity);
@@ -207,6 +112,8 @@ connectDB().then(async () => {
   await startDc3Worker();
   startActivityLogCleanupWorker();
   startCalendarReminderWorker();
+  // Sin claves VAPID ningún envío puede salir: los avisos quedan solo en el centro.
+  if (vapidKeys.publicKey && vapidKeys.privateKey) startNotificationDelivery();
 
   app.listen(PORT, async () => {
     await startDriveSyncWorker();

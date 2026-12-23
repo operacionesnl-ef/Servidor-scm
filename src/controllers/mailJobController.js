@@ -17,6 +17,7 @@ const { logServerEvent } = require('../utils/serverLogger');
 const { mergeEmailLists, normalizeEmailList } = require('../utils/emailList');
 const { getFilePeriod } = require('../utils/agencyFileRefreshUtils');
 const { getInspectionVisitEmailKey } = require('../utils/inspectionVisitEmail');
+const { hasLinkedDriveFile, resolvePrincipalFile } = require('../utils/monthlyFileSources');
 
 const CODE_TO_KEY = { ANX: 'archivo1', FOR: 'archivo2', REP: 'archivo3', REV: 'archivo4' };
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -41,10 +42,14 @@ function resolveAgencyAttachments(agency, template, year, month) {
   const attachments = [];
 
   for (const code of template.archivosIndividuales || []) {
-    const file = agency.archivos?.[CODE_TO_KEY[code]];
+    const key = CODE_TO_KEY[code];
+    const slot = agency.archivos?.[key];
+    const { source, file } = resolvePrincipalFile(key, slot, agency.fuentesPrincipales?.[key]);
     if (optionalCodes.has(code) && !isValidOptionalAttachment(file, year, month)) continue;
-    if (!file?.driveId) {
-      if (optionalCodes.has(code)) continue;
+    if (!file) {
+      if (source === 'system' && hasLinkedDriveFile(slot)) {
+        throw new Error(`Falta el archivo ${code} para ${agency.nombre}: el principal es el del Sistema y no está generado. Genéralo o elige Google Drive en Archivos asociados. No se inició el envío.`);
+      }
       throw new Error(`Falta el archivo ${code} para ${agency.nombre}. No se inició el envío.`);
     }
     attachments.push({
@@ -308,14 +313,12 @@ async function createMailJob(req, res, next) {
     const monthlyRecords = await AgencyMonthlyFiles.find({
       agencyId: { $in: selectedIds },
       period,
-    }).select('agencyId archivos').lean();
-    const filesByAgency = new Map(monthlyRecords.map((record) => [
-      String(record.agencyId),
-      record.archivos || {},
-    ]));
+    }).select('agencyId archivos fuentesPrincipales').lean();
+    const recordsByAgency = new Map(monthlyRecords.map((record) => [String(record.agencyId), record]));
     const orderedAgencies = selectedIds.map((id) => ({
       ...agenciesById.get(id).toObject(),
-      archivos: filesByAgency.get(id) || {},
+      archivos: recordsByAgency.get(id)?.archivos || {},
+      fuentesPrincipales: recordsByAgency.get(id)?.fuentesPrincipales || {},
     }));
     const withoutEmail = visitContextByAgency.size
       ? []
@@ -397,6 +400,7 @@ async function createMailJob(req, res, next) {
       total: job.total,
     });
     kickMailJobWorker();
+    req.auditSubject = `${job.templateName} (${job.total})`;
     return res.status(202).json(serializeJob(job));
   } catch (error) {
     if (error.message?.startsWith('Falta el archivo')) return res.status(400).json({ message: error.message });

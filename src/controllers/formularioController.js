@@ -297,6 +297,7 @@ async function createFormulario(req, res, next) {
         if (error?.code !== 11000 || attempt === 2) throw error;
       }
     }
+    req.auditSubject = formulario.nombre;
     return res.status(201).json({ success: true, data: serializeFormulario(formulario) });
   } catch (error) {
     return next(error);
@@ -353,6 +354,7 @@ async function updateFormulario(req, res, next) {
       { new: true, runValidators: true },
     ).lean();
     if (!updated) return res.status(409).json({ success: false, message: 'El formulario cambió durante la edición. Vuelve a cargarlo.' });
+    req.auditSubject = updated.nombre;
     return res.json({ success: true, data: serializeFormulario(updated, 0) });
   } catch (error) {
     return next(error);
@@ -385,6 +387,7 @@ async function cancelFormulario(req, res, next) {
       { new: true, runValidators: true },
     ).lean();
     if (!formulario) return res.status(404).json({ success: false, message: 'Formulario no encontrado.' });
+    req.auditSubject = formulario.nombre;
     return res.json({ success: true, data: serializeFormulario(formulario) });
   } catch (error) {
     return next(error);

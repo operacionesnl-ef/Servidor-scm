@@ -8,7 +8,8 @@ const MailJob = require('../models/MailJob');
 const User = require('../models/User');
 const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
-const { notifyAgencyConsultants } = require('../services/consultantNotifications');
+const { notifyAgencyConsultants, resolveNotifications } = require('../services/consultantNotifications');
+const { getActorName } = require('../utils/notificationCatalog');
 const {
   formatSuggestedStartAt,
   validateCalendarSlots,
@@ -310,17 +311,21 @@ async function updateMonthlyAuthorization(req, res, next) {
       if (getAgencyConsultants(agency).length && authorizationStatus !== 'pending') {
         const approved = authorizationStatus === 'authorized';
         await notifyAgencyConsultants(agency, {
-          title: approved ? 'Visita autorizada' : 'Visita no autorizada',
+          title: `${approved ? 'Visita autorizada' : 'Visita no autorizada'}: ${agency.nombre}`,
           message: approved
-            ? `Se autorizó tu visita a ${agency.nombre} para el período ${req.params.period}.`
-            : `La visita a ${agency.nombre} para el período ${req.params.period} no fue autorizada.`,
-          auxiliaryTitle: approved ? 'Visita autorizada · Auxiliar' : 'Visita no autorizada · Auxiliar',
+            ? `${getActorName(req.user)} autorizó tu visita del período ${req.params.period}.`
+            : `${getActorName(req.user)} no autorizó la visita del período ${req.params.period}.`,
+          detail: `Período ${req.params.period.split('-').reverse().join('/')}`,
           auxiliaryMessage: approved
-            ? `Se autorizó la visita a ${agency.nombre} para el período ${req.params.period}. Al programarse, recibirás una solicitud para confirmar quién asistirá.`
-            : `La visita a ${agency.nombre} para el período ${req.params.period} no fue autorizada.`,
+            ? `${getActorName(req.user)} autorizó la visita del período ${req.params.period}. Al programarse, recibirás una solicitud para confirmar quién asistirá.`
+            : `${getActorName(req.user)} no autorizó la visita del período ${req.params.period}.`,
+          actor: req.user,
           notificationType: approved ? 'visit_authorized' : 'visit_not_authorized',
           actionUrl: `/agencias/${agency._id}?tab=inspections`,
           agencyId: agency._id,
+          threadKey: record.calendarEventId
+            ? `visit:${record.calendarEventId}`
+            : `visit-authorization:${agency._id}:${req.params.period}`,
           idempotencyKey: `monthly:${agency._id}:${req.params.period}:authorization:${authorizationStatus}:${record.updatedAt.getTime()}`,
         });
       }
@@ -573,17 +578,20 @@ async function scheduleMonthlyVisit(req, res, next) {
     });
     if (record.authorizationStatus === 'authorized') {
       await notifyAgencyConsultants(agency, {
-        title: isRescheduling ? 'Cambio de visita' : 'Visita programada',
+        title: `${isRescheduling ? 'Cambio de visita' : 'Visita programada'}: ${agency.nombre}`,
         message: isRescheduling
-          ? `La visita a ${agency.nombre} cambió. Nueva fecha: ${visitDate}.`
-          : `Tu visita a ${agency.nombre} está programada para el ${visitDate}.`,
-        auxiliaryTitle: isRescheduling
-          ? 'Cambio de visita · Confirmación pendiente'
-          : 'Visita programada · Confirmación pendiente',
-        auxiliaryMessage: `La visita a ${agency.nombre} está programada para el ${visitDate}. Confirma en Inspecciones si asistirás tú o el consultor principal.`,
+          ? `${getActorName(req.user)} la movió. Nueva fecha: ${visitDate}.`
+          : `${getActorName(req.user)} la programó para el ${visitDate}.`,
+        auxiliaryTitle: `${isRescheduling ? 'Cambio de visita, confirma' : 'Confirma'} tu asistencia: ${agency.nombre}`,
+        detail: visitDate,
+        auxiliaryMessage: `La visita está programada para el ${visitDate}. Confirma en Inspecciones si asistirás tú o el consultor principal.`,
+        auxiliaryNotificationType: 'visit_attendance_confirmation',
+        actor: req.user,
         notificationType: isRescheduling ? 'visit_changed' : 'visit_scheduled',
         actionUrl: `/agencias/${agency._id}?tab=inspections`,
         agencyId: agency._id,
+        eventAt: event.startAt,
+        threadKey: `visit:${event._id}`,
         idempotencyKey: `monthly:${agency._id}:${req.params.period}:${isRescheduling ? 'rescheduled' : 'scheduled'}:${event.startAt.getTime()}`,
       });
     }
@@ -683,17 +691,21 @@ async function confirmMonthlyVisitAttendance(req, res, next) {
     record.attendanceConfirmedBy = req.user._id;
     record.attendanceConfirmedAt = new Date();
     await record.save();
+    await resolveNotifications({ userId: req.user._id, threadKey: `visit:${record.calendarEventId}` });
     const attendeeName = attendanceStatus === 'auxiliary'
       ? 'el consultor auxiliar'
       : 'el consultor principal';
     await notifyAgencyConsultants(agency, {
       title: 'Asistencia confirmada',
       message: `Se confirmó que ${attendeeName} asistirá a la visita de ${agency.nombre}.`,
+      detail: `Irá ${attendeeName}`,
       auxiliaryTitle: 'Confirmaste la asistencia',
       auxiliaryMessage: `Confirmaste que ${attendeeName} asistirá a la visita de ${agency.nombre}.`,
       notificationType: 'visit_attendance_confirmed',
+      actor: req.user,
       actionUrl: `/agencias/${agency._id}?tab=inspections`,
       agencyId: agency._id,
+      threadKey: `visit:${record.calendarEventId}`,
       idempotencyKey: `monthly:${agency._id}:${req.params.period}:attendance:${attendanceStatus}:${record.updatedAt.getTime()}`,
     });
     await recordAgencyHistory({

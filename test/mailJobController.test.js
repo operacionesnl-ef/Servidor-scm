@@ -206,3 +206,45 @@ test('continues to reject an absent required agency attachment', () => {
     /Falta el archivo ANX para Agencia Norte/,
   );
 });
+
+const bothSourcesAgency = {
+  nombre: 'Agencia Norte',
+  archivos: {
+    archivo2: {
+      mode: 'drive',
+      driveId: 'drive-for',
+      nombre: 'FOR-drive.xlsx',
+      systemReportId: 'FOR-1',
+      systemDriveId: 'system-for',
+      systemNombre: 'FOR-sistema.xlsx',
+      generatedExcelStatus: 'ready',
+      reportRevision: 1,
+      generatedExcelRevision: 1,
+    },
+  },
+};
+const forTemplate = { archivosIndividuales: ['FOR'], archivosOpcionales: [] };
+
+test('attaches the system file by default and the Drive file when the user chose it', () => {
+  assert.deepEqual(resolveAgencyAttachments(bothSourcesAgency, forTemplate, 2026, 12), [
+    { code: 'FOR', driveId: 'system-for', nombre: 'FOR-sistema.xlsx' },
+  ]);
+  assert.deepEqual(resolveAgencyAttachments({
+    ...bothSourcesAgency,
+    fuentesPrincipales: { archivo2: 'drive' },
+  }, forTemplate, 2026, 12), [
+    { code: 'FOR', driveId: 'drive-for', nombre: 'FOR-drive.xlsx' },
+  ]);
+});
+
+test('does not silently send the Drive file when the chosen system file is not generated', () => {
+  const file = { ...bothSourcesAgency.archivos.archivo2, generatedExcelStatus: 'failed' };
+  assert.throws(
+    () => resolveAgencyAttachments({
+      ...bothSourcesAgency,
+      archivos: { archivo2: file },
+      fuentesPrincipales: { archivo2: 'system' },
+    }, forTemplate, 2026, 12),
+    /^Error: Falta el archivo FOR para Agencia Norte: el principal es el del Sistema y no está generado/,
+  );
+});

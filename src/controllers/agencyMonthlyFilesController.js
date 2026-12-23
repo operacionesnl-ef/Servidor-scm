@@ -5,6 +5,7 @@ const Agency = require('../models/Agency');
 const AgencyMonthlyFiles = require('../models/AgencyMonthlyFiles');
 const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
+const { FILE_SOURCES } = require('../utils/monthlyFileSources');
 const { TEMPLATE_VERSION } = require('../formatosGeneradores/for/services/forReportExcelGenerator');
 const { TEMPLATE_VERSION: REP_TEMPLATE_VERSION } = require('../formatosGeneradores/rep/services/repExcelGenerator');
 const { TEMPLATE_VERSION: REV_TEMPLATE_VERSION } = require('../formatosGeneradores/rev/services/revExcelGenerator');
@@ -363,10 +364,41 @@ async function saveAgencyMonthlyFiles(req, res, next) {
   }
 }
 
+/** Guarda qué fuente (Drive o Sistema) eligió el usuario como principal para un formato del mes. */
+async function saveAgencyMonthlyFileSource(req, res, next) {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(404).json({ success: false, message: 'Agency not found' });
+  }
+  const { file, source } = req.body || {};
+  const errors = {};
+  const periodMatch = PERIOD_PATTERN.exec(req.params.period);
+  if (!periodMatch || Number(periodMatch[1]) < 2020 || Number(periodMatch[1]) > 2040) {
+    errors.period = 'Must be a period between 2020-01 and 2040-12';
+  }
+  if (!FILE_FIELDS.has(file)) errors.file = 'Must be archivo1, archivo2, archivo3, or archivo4';
+  if (!FILE_SOURCES.includes(source)) errors.source = 'Must be drive or system';
+  if (Object.keys(errors).length) return validationFailure(res, errors);
+
+  try {
+    const agency = await Agency.findById(req.params.id).select('nombre archivos').lean();
+    if (!agency) return res.status(404).json({ success: false, message: 'Agency not found' });
+    const record = await AgencyMonthlyFiles.findOneAndUpdate(
+      { agencyId: agency._id, period: req.params.period },
+      { $set: { [`fuentesPrincipales.${file}`]: source, updatedBy: req.user._id } },
+      { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
+    ).lean();
+    req.auditSubject = `${agency.nombre} (${req.params.period})`;
+    return success(res, serializeMonthlyRecord(record, agency), 'Monthly file source saved');
+  } catch (error) {
+    return next(error);
+  }
+}
+
 module.exports = {
   getAgencyMonthlyFiles,
   getAgencyMonthlyFilesHistory,
   saveAgencyMonthlyFiles,
+  saveAgencyMonthlyFileSource,
   validateMonthlyFiles,
   serializeMonthlyRecord,
   preserveSystemGeneratedFiles,

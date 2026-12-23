@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { publishNotificationChange } = require('../services/notificationEvents');
+const { publishPendingChange } = require('../services/notificationEvents');
 
 // Patrón aprendido por archivo: guarda la ruta relativa tokenizada
 const drivePatternEntrySchema = new mongoose.Schema(
@@ -71,10 +71,10 @@ const agencySchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-agencySchema.post('save', publishNotificationChange);
-agencySchema.post('findOneAndUpdate', publishNotificationChange);
-agencySchema.post('findOneAndDelete', publishNotificationChange);
-agencySchema.post('updateOne', publishNotificationChange);
-agencySchema.post('deleteOne', publishNotificationChange);
+agencySchema.post('save', publishPendingChange);
+agencySchema.post('findOneAndUpdate', publishPendingChange);
+agencySchema.post('findOneAndDelete', publishPendingChange);
+agencySchema.post('updateOne', publishPendingChange);
+agencySchema.post('deleteOne', publishPendingChange);
 
 module.exports = mongoose.model('Agency', agencySchema);

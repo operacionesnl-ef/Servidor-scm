@@ -2,6 +2,8 @@
 
 const { getFilePeriod } = require('./agencyFileRefreshUtils');
 const { isReviewDue } = require('./reviewPeriod');
+const { getNotificationInfo } = require('./notificationCatalog');
+const { collapseThreads, groupAnnouncements } = require('./notificationGroups');
 
 const FILE_REPORTS = [
   { key: 'archivo1', code: 'ANX', category: 'seguridad' },
@@ -10,6 +12,14 @@ const FILE_REPORTS = [
   { key: 'archivo4', code: 'REV', category: 'seguridad' },
 ];
 const FILE_KEYS = FILE_REPORTS.map(({ key }) => key);
+const LOWEST_PRIORITY = 4;
+const PROCESS_NOTICE_PATTERN = /^process:([a-f\d]{24}):/i;
+
+/** Datos de presentación que el cliente puede usar sin conocer cada tipo. */
+function getPresentation(type) {
+  const { topic, icon, actionLabel } = getNotificationInfo(type);
+  return { topic, icon, actionLabel };
+}
 
 function getMexicoPeriod(now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -70,6 +80,7 @@ function createAgencyReminderGroup(agencies, year, month, userId, scope, now = n
     groupKey: id,
     type: 'pending_files',
     notificationType: 'pending_files',
+    ...getPresentation('pending_files'),
     category: 'reminder',
     priority: 2,
     status: 'active',
@@ -105,6 +116,7 @@ function createPendingInspectionGroup(type, relatedItems, year, month, userId, s
     groupKey: id,
     type,
     notificationType: type,
+    ...getPresentation(type),
     category: 'reminder',
     priority: isAuthorization ? 1 : 2,
     status: 'active',
@@ -202,46 +214,51 @@ function createPendingInspectionGroups({
   return [scheduleGroup, authorizationGroup].filter(Boolean);
 }
 
-function serializeAnnouncement(notification, userId) {
+function serializeAnnouncement(notification, userId, { agencyNames = new Map(), actorColors = new Map(), now = new Date() } = {}) {
   const personal = notification.audience === 'personal';
-  const severityPriority = { high: 0, medium: 3, low: 4 };
-  const typePriority = {
-    visit_reminder: 0,
-    calendar_reminder: 1,
-    visit_scheduled: 1,
-    visit_changed: 1,
-    visit_authorized: 2,
-    visit_not_authorized: 2,
-    visit_attendance_confirmed: 3,
-    visit_attendance_confirmation: 3,
-    agency_assigned: 3,
-    agency_unassigned: 3,
-    pending_files: 2,
-    pending_schedule: 2,
-    pending_authorization: 1,
-  };
+  const severityPriority = { high: 0, medium: 3, low: LOWEST_PRIORITY };
   const notificationType = notification.notificationType || 'announcement';
-  const priority = typePriority[notificationType] === undefined
-    ? severityPriority[notification.severity] ?? 4
-    : Math.min(typePriority[notificationType], severityPriority[notification.severity] ?? 4);
+  const info = getNotificationInfo(notificationType);
+  const read = notification.readBy.some((id) => String(id) === String(userId));
+  const isPast = Boolean(notification.eventAt) && new Date(notification.eventAt) < now;
+  // Lo leído y las visitas que ya pasaron dejan de competir con lo que falta atender.
+  const priority = read || isPast
+    ? LOWEST_PRIORITY
+    : info.priority ?? severityPriority[notification.severity] ?? LOWEST_PRIORITY;
+  const agencyId = notification.agencyId ? String(notification.agencyId) : '';
+  const agencyName = notification.agencyName || agencyNames.get(agencyId);
+  const [, processId] = PROCESS_NOTICE_PATTERN.exec(notification.idempotencyKey || '') || [];
   return {
     id: String(notification._id),
     category: personal ? 'personal' : 'system',
     type: notificationType,
     notificationType,
+    ...getPresentation(notificationType),
     priority,
-    status: 'active',
+    status: isPast ? 'past' : 'active',
     scope: notification.audience,
     title: notification.title,
     summary: notification.message,
     createdAt: notification.createdAt,
     updatedAt: notification.updatedAt || notification.createdAt,
     severity: notification.severity,
-    read: notification.readBy.some((id) => String(id) === String(userId)),
+    read,
     persistent: false,
     ...(notification.actionUrl ? { actionUrl: notification.actionUrl } : {}),
-    ...(notification.agencyId ? { agencyId: String(notification.agencyId) } : {}),
-    ...(notification.notificationType ? { notificationType: notification.notificationType } : {}),
+    ...(agencyId ? { agencyId } : {}),
+    ...(agencyName ? { agencyName } : {}),
+    ...(notification.actorName ? {
+      actorName: notification.actorName,
+      actorColor: actorColors.get(String(notification.createdBy)),
+    } : {}),
+    ...(info.needsAction && !notification.resolvedAt && notification.eventAt && new Date(notification.eventAt) > now
+      ? { needsAction: true } : {}),
+    // Los avisos anteriores no traen `detail`: esos se leen con su título y su mensaje.
+    ...(info.action && notification.actorName && notification.detail && agencyName
+      ? { action: info.action, subject: agencyName, detail: notification.detail } : {}),
+    ...(notification.eventAt ? { visitStartAt: notification.eventAt } : {}),
+    ...(notification.threadKey ? { threadKey: notification.threadKey } : {}),
+    ...(processId ? { processId } : {}),
   };
 }
 
@@ -266,6 +283,9 @@ function serializeJob(job, category, title) {
     id: `job:${category}:${String(job._id)}`,
     type: `process_${category}`,
     notificationType: `process_${category}`,
+    topic: 'procesos',
+    icon: isActive ? 'loader' : isFailed ? 'triangle-alert' : 'circle-check',
+    actionLabel: isActive ? 'Ver progreso' : 'Ver resultado',
     category: isActive ? 'process' : 'change',
     priority: isFailed ? 0 : isActive ? 1 : 4,
     status: isActive ? 'active' : job.status,
@@ -299,6 +319,9 @@ function buildNotificationFeed({
   scope = 'global',
   inspections = [],
   calendarEvents = [],
+  agencyNames = new Map(),
+  actorColors = new Map(),
+  activity = [],
   now = new Date(),
 }) {
   const activeAgencies = agencies.filter((agency) => agency.status === 'activa');
@@ -321,7 +344,10 @@ function buildNotificationFeed({
     now,
   });
   const pendingGroups = [...reminders, ...inspectionGroups];
-  const announcementItems = announcements.map((notification) => serializeAnnouncement(notification, userId));
+  const announcementItems = groupAnnouncements(collapseThreads(announcements.map((notification) => (
+    serializeAnnouncement(notification, userId, { agencyNames, actorColors, now })
+  ))));
+  const noticedProcessIds = new Set(announcementItems.map(({ processId }) => processId).filter(Boolean));
   const jobs = [
     ...refreshJobs.map((job) => serializeJob(
       job,
@@ -329,8 +355,11 @@ function buildNotificationFeed({
       job.jobType === 'integrity' ? 'Verificación de integridad' : 'Actualización de agencias',
     )),
     ...mailJobs.map((job) => serializeJob(job, 'mail', `Envío de correo · ${job.templateName}`)),
-  ];
-  const items = [...pendingGroups, ...announcementItems, ...jobs]
+  ].filter((item) => (
+    // Al terminar, quien lo inició ya tiene su aviso con el resultado.
+    item.category === 'process' || !noticedProcessIds.has(item.processId)
+  ));
+  const items = [...pendingGroups, ...announcementItems, ...activity, ...jobs]
     .sort((left, right) => {
       const leftPriority = Number.isFinite(left.priority) ? left.priority : 4;
       const rightPriority = Number.isFinite(right.priority) ? right.priority : 4;

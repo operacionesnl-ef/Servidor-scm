@@ -5,6 +5,7 @@ const Agency = require('../models/Agency');
 const AgencyNote = require('../models/AgencyNote');
 const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
+const recoveryService = require('../services/recoveryService');
 
 function validObjectId(id, res, label) {
   if (mongoose.isValidObjectId(id)) return true;
@@ -81,11 +82,16 @@ async function deleteAgencyNote(req, res, next) {
   if (!validObjectId(req.params.id, res, 'agency')
     || !validObjectId(req.params.noteId, res, 'note')) return;
   try {
-    const note = await AgencyNote.findOneAndDelete({
+    const note = await AgencyNote.findOne({
       _id: req.params.noteId,
       agencyId: req.params.id,
     });
     if (!note) return res.status(404).json({ success: false, message: 'Agency note not found' });
+    await recoveryService.saveRecovery(req, 'AgencyNote', note._id, {
+      subject: note.text.slice(0, 80),
+      agencyId: req.params.id,
+    });
+    await note.deleteOne();
     await recordAgencyHistory({
       agencyId: req.params.id,
       actor: req.user,

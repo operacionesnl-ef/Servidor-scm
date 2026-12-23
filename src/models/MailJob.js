@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { publishNotificationChange } = require('../services/notificationEvents');
+const { publishPendingChange } = require('../services/notificationEvents');
 
 const recipientInspectionVisitSchema = new mongoose.Schema({
   agencyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Agency' },
@@ -93,9 +93,9 @@ mailJobSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 mailJobSchema.index({ inspectionVisitKey: 1 }, { unique: true, sparse: true });
 mailJobSchema.index({ 'recipients.inspectionVisitKey': 1 }, { unique: true, sparse: true });
 
-mailJobSchema.post('save', publishNotificationChange);
-mailJobSchema.post('findOneAndUpdate', publishNotificationChange);
-mailJobSchema.post('updateOne', publishNotificationChange);
-mailJobSchema.post('updateMany', publishNotificationChange);
+mailJobSchema.post('save', publishPendingChange);
+mailJobSchema.post('findOneAndUpdate', publishPendingChange);
+mailJobSchema.post('updateOne', publishPendingChange);
+mailJobSchema.post('updateMany', publishPendingChange);
 
 module.exports = mongoose.model('MailJob', mailJobSchema);

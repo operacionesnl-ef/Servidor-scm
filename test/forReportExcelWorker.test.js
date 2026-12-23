@@ -24,8 +24,7 @@ test('invalidates ready Excel files made with an older generator version', async
   };
   let reportFilter;
   let reportUpdate;
-  let monthlyFilter;
-  let monthlyUpdate;
+  const monthlyUpdates = [];
   ForReport.find = (filter) => {
     reportFilter = filter;
     return {
@@ -37,8 +36,7 @@ test('invalidates ready Excel files made with an older generator version', async
     return { modifiedCount: 1 };
   };
   AgencyMonthlyFiles.updateMany = async (filter, update) => {
-    monthlyFilter = filter;
-    monthlyUpdate = update;
+    monthlyUpdates.push([filter, update]);
     return { modifiedCount: 1 };
   };
 
@@ -49,7 +47,13 @@ test('invalidates ready Excel files made with an older generator version', async
   assert.equal(reportUpdate.update.$set['generatedExcel.status'], 'not_requested');
   assert.equal(reportUpdate.update.$set['generatedExcel.templateVersion'], TEMPLATE_VERSION);
   assert.equal(reportUpdate.update.$set['generatedExcel.driveFileId'], '');
+  const [[systemOnlyFilter, systemOnlyUpdate], [monthlyFilter, monthlyUpdate]] = monthlyUpdates;
+  assert.equal(systemOnlyFilter['archivos.archivo2.mode'], 'system');
+  assert.equal(systemOnlyUpdate.$set['archivos.archivo2.driveId'], '');
   assert.deepEqual(monthlyFilter['archivos.archivo2.systemReportId'], { $in: [report.reportId] });
+  // El archivo de Drive vinculado al mismo formato no caduca con el generador.
+  assert.equal(monthlyUpdate.$set['archivos.archivo2.driveId'], undefined);
+  assert.equal(monthlyUpdate.$set['archivos.archivo2.systemDriveId'], '');
   assert.equal(monthlyUpdate.$set['archivos.archivo2.generatedExcelStatus'], 'not_requested');
   assert.equal(monthlyUpdate.$set['archivos.archivo2.generatedExcelTemplateVersion'], '');
 });

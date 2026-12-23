@@ -1,12 +1,13 @@
 'use strict';
 
 const AgencyHistory = require('../models/AgencyHistory');
+const { publishNotificationChange } = require('./notificationEvents');
 
 async function recordAgencyHistory({ agencyId, actor, action, summary, details = null }) {
   if (!agencyId || !actor?._id || !action || !summary) {
     throw new Error('Agency history requires an agency, actor, action and summary.');
   }
-  return AgencyHistory.create({
+  const entry = await AgencyHistory.create({
     agencyId,
     actorId: actor._id,
     actorName: actor.nombre,
@@ -15,6 +16,8 @@ async function recordAgencyHistory({ agencyId, actor, action, summary, details =
     summary,
     details,
   });
+  publishNotificationChange({ admins: true });
+  return entry;
 }
 
 module.exports = { recordAgencyHistory };

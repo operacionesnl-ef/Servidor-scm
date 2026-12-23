@@ -72,6 +72,7 @@ const sendGmail = async (req, res, next) => {
       },
     });
 
+    req.auditSubject = subject.trim();
     return res.json({
       success: true,
       message: 'Email sent successfully',

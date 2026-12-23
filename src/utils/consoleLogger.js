@@ -1,5 +1,7 @@
 'use strict';
 
+const { getEventLabel } = require('./serverEventCatalog');
+
 const RESET = '\u001b[0m';
 const COLORS = {
   blue: '\u001b[34m',
@@ -9,32 +11,6 @@ const COLORS = {
   red: '\u001b[31m',
   yellow: '\u001b[33m',
   white: '\u001b[37m',
-};
-
-const EVENT_LABELS = {
-  activity_log_retention_cleanup: 'Limpieza de actividad',
-  activity_log_retention_cleanup_failed: 'Falló la limpieza de actividad',
-  agency_email_unique_index_removed: 'Índice único de correo de agencias eliminado',
-  agency_job_agency_started: 'Procesando agencia',
-  agency_job_progress: 'Avance de proceso de agencias',
-  agency_job_started: 'Proceso de agencias iniciado',
-  agency_integrity_finished: 'Verificación de archivos terminada',
-  agency_refresh_failed: 'Falló la actualización de agencias',
-  agency_refresh_finished: 'Archivos de agencias actualizados',
-  activity_log_failed: 'No se pudo guardar el registro de actividad',
-  event_store_failed: 'No se pudo guardar el evento',
-  document_search_started: 'Búsqueda documental iniciada',
-  document_search_root_started: 'Recuperando archivos de Drive',
-  document_search_progress: 'Avance de recuperación documental',
-  document_search_retrieval_finished: 'Recuperación documental terminada',
-  document_search_preview_error: 'Falló la vista previa documental',
-  job_finished: 'Envío terminado',
-  job_queued: 'Envío en cola',
-  job_recovered: 'Envío recuperado',
-  job_started: 'Envío iniciado',
-  'mail_job.recipient': 'Resultado de envío',
-  server_started: 'Servidor iniciado',
-  session_started: 'Sesión iniciada',
 };
 
 function supportsColor(stream = process.stdout) {
@@ -93,7 +69,7 @@ function formatEvent(event, details = {}, colorEnabled = supportsColor()) {
   const warning = status === 'completed_with_issues' || status === 'completed-with-errors';
   const level = failed ? 'ERROR' : warning ? 'WARN' : 'INFO';
   const levelColor = failed ? 'red' : warning ? 'yellow' : 'green';
-  const label = terminalText(EVENT_LABELS[event] || event.replace(/[._]/g, ' '));
+  const label = terminalText(getEventLabel(event));
   const progress = progressBar(details.completed ?? details.c, details.total ?? details.n);
   const fields = [];
 
