@@ -84,6 +84,7 @@ function buildActivityFilter(filters, { movementsOnly = false } = {}) {
   if (filters.userId) conditions.push({ usuario: filters.userId });
   if (filters.agencyId) conditions.push({ agencyId: filters.agencyId });
   if (filters.module) conditions.push({ modulo: filters.module });
+  if (filters.excludedModules) conditions.push({ modulo: { $nin: filters.excludedModules } });
   if (filters.outcome) conditions.push(outcomeFilter(filters.outcome));
   if (filters.level) conditions.push(outcomeFilter({ info: 'ok', warning: 'rechazado', error: 'error' }[filters.level]));
   if (range) conditions.push({ fecha: range });
@@ -266,10 +267,11 @@ async function attachNames(items) {
 /**
  * Bitácora única: acciones de personas, cambios en agencias y eventos del sistema.
  * Cada fuente avanza con su propio cursor, así que ningún registro se omite entre páginas.
+ * `source` limita la consulta a una fuente o a una lista de ellas.
  */
 async function listMovements({ filters, limit, cursor, source }) {
   const names = Object.keys(SOURCES).filter((name) => (
-    (!source || source === name) && (!SOURCES[name].applies || SOURCES[name].applies(filters))
+    (!source || [].concat(source).includes(name)) && (!SOURCES[name].applies || SOURCES[name].applies(filters))
   ));
   const batches = await Promise.all(names.map(async (name) => {
     const query = SOURCES[name].fetch(filters);
@@ -355,6 +357,7 @@ async function summarizeActivity(days, now = new Date()) {
 
 module.exports = {
   SOURCES,
+  attachNames,
   buildActivityFilter,
   buildEventFilter,
   decodeCursor,

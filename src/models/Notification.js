@@ -11,7 +11,10 @@ const notificationSchema = new mongoose.Schema({
   // Cuándo se hizo lo que pedía el aviso (confirmar asistencia): deja de contar como pendiente.
   resolvedAt: { type: Date },
   severity: { type: String, enum: ['low', 'medium', 'high'], default: 'low' },
-  audience: { type: String, enum: ['all', 'admin', 'personal'], default: 'all' },
+  audience: { type: String, enum: ['all', 'admin', 'targeted', 'personal'], default: 'all' },
+  // Solo con 'targeted': basta tener uno de estos roles o ser una de estas personas.
+  targetRoles: { type: [String], default: undefined },
+  targetUserIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], default: undefined },
   recipientUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   notificationType: { type: String, trim: true, maxlength: 60, default: null },
   actionUrl: { type: String, trim: true, maxlength: 500, default: null },
@@ -35,6 +38,11 @@ const notificationSchema = new mongoose.Schema({
     }, { _id: false }),
     select: false,
   },
+  // Avisos globales: dispositivos a los que se envió, aviso programado del que salió y hasta cuándo se ve.
+  devices: { type: new mongoose.Schema({ total: Number, sent: Number }, { _id: false }), default: undefined },
+  scheduledNoticeId: { type: mongoose.Schema.Types.ObjectId, ref: 'ScheduledNotice' },
+  visibleUntil: { type: Date },
+  withdrawnAt: { type: Date },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   readBy: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], default: [] },
   expiresAt: {
@@ -53,7 +61,11 @@ notificationSchema.index(
 notificationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 // Las lecturas y los avisos personales anuncian su cambio desde donde se hacen, solo a quien afectan.
-notificationSchema.post('save', ({ audience, recipientUserId }) => {
+notificationSchema.post('save', ({ audience, recipientUserId, targetRoles, targetUserIds }) => {
+  if (audience === 'targeted') {
+    publishNotificationChange({ roles: targetRoles, userIds: targetUserIds });
+    return;
+  }
   publishNotificationChange(audience === 'personal'
     ? { userId: recipientUserId }
     : { admins: audience === 'admin' });

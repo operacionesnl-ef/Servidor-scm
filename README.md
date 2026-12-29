@@ -83,6 +83,7 @@ La consola imprime cada solicitud con usuario, ruta, estado, duración y datos d
 | Ruta | Acceso | Para qué sirve |
 | --- | --- | --- |
 | `GET /api/activity` | cada usuario | Tus acciones |
+| `GET /api/users/:id/activity` | developer | Lo que hizo una persona (`view=movements`) o sus conexiones y sesiones abiertas (`view=connections`) |
 | `GET /api/activity/movements` | admin, developer | Bitácora única: acciones de personas, cambios en agencias y eventos del sistema |
 | `GET /api/activity/summary?days=7` | admin, developer | Movimientos por usuario y módulo, y errores más frecuentes |
 | `GET /api/activity/recoverable` | cada usuario; admin y developer ven todo | Papelera: lo eliminado que se puede recuperar |
@@ -108,6 +109,7 @@ Para agregar un evento o una ruta nueva a la bitácora, descríbelos en `src/uti
 
 **Agrupación**
 
+- Los recordatorios con cuenta regresiva (`visit_reminder`, `visit_started` y `calendar_reminder`) son momentáneos (`momentary` en el catálogo): suenan en el dispositivo y la campana los anuncia unos segundos, pero no aparecen en ninguna lista ni suman al contador. Van aparte en `moments` de `?view=panel`, solo durante su primer minuto, y se borran a los 30.
 - Los avisos de una misma visita comparten `threadKey`: se muestra solo el último y los anteriores van en `history`.
 - Tres o más avisos del mismo tipo y día se muestran como uno, con `itemCount` y `relatedItems`. Se agrupan al consultar; lo guardado no cambia. Marcar o eliminar el grupo aplica a todos.
 
@@ -117,17 +119,28 @@ Para agregar un evento o una ruta nueva a la bitácora, descríbelos en `src/uti
 - `PATCH /api/notifications/:id/read` y `PATCH /api/notifications/read`: marcar uno o todos.
 - `PATCH /api/notifications/quick/:id/hide`: elimina el aviso de la campana y del centro, solo para quien lo pide, y cancela su push si aún no salía. El documento se conserva hasta su vencimiento.
 
+**Avisos globales** (solo `developer`, bajo `/api/notifications/broadcast`)
+
+- `GET /`: usuarios activos, avisos enviados con sus lecturas, programados y estado de los automáticos. `GET /:id/readers`: quién lo leyó.
+- `POST /`: publica un aviso. `audience` es `all`, `admin` o `targeted` (con `roles` y `userIds`; basta cumplir uno). Con `startAt` queda programado en `ScheduledNotice`; `repeat` es `none`, `daily`, `weekdays`, `weekly` o `monthly`, hasta `endsAt`.
+- `PATCH /:id/withdraw`: deja de mostrarse a todos y se conserva en el historial.
+- `PUT`, `PATCH` (`status`: `active` o `paused`) y `DELETE /scheduled/:id`: editar, pausar o eliminar un aviso programado.
+- `src/services/announcements.js` revisa los programados cada 30 segundos. Cada salida tiene su `idempotencyKey`, así que no se repite aunque haya varios procesos. Si el servidor estuvo detenido varias salidas, envía una sola.
+- `visibleUntil` define hasta cuándo se ve un aviso; `expiresAt`, cuándo se borra el documento.
+- El estado de los procesos automáticos (`src/utils/workerStatus.js`) vive en memoria y se llena al arrancar.
+
 **Push** (`src/services/notificationDelivery.js`)
 
 - Cada aviso guarda en `push.dueAt` cuándo debe salir y un solo proceso lo toma, aunque haya varios corriendo. Si falla, se reintenta a los 1, 5 y 15 minutos.
 - Lo urgente (recordatorios, cambios y cancelaciones) sale en segundos. Lo demás se junta: máximo un envío cada 10 minutos por persona, de 8:00 a 21:00 de México.
-- No sale si la persona ya leyó o eliminó el aviso, ni si apagó el tema en su perfil (`User.mutedPushTopics`). Los avisos generales no se pueden apagar.
+- No sale si la persona ya leyó o eliminó el aviso, ni si apagó el tema en su perfil (`User.mutedPushTopics`; los consultores no eligen temas y reciben todos los suyos). Los avisos generales no se pueden apagar.
 - El recordatorio de una visita deja de entregarse cuando la visita comienza.
 - Los pendientes se mandan una vez al mes, en un solo resumen por persona (`monthlyReportReminderWorker.js`).
 
 ## Perfil
 - `GET /api/profile`: datos de la cuenta, temas de avisos disponibles para su rol, dispositivos con avisos, sesiones abiertas, actividad reciente propia y, para consultores, cuántas agencias tiene a su cargo.
-- `PATCH /api/profile`: cambia solo `telefono` y `mutedPushTopics` de la propia cuenta. El nombre, el correo, el rol y el color se cambian desde la administración de usuarios.
+- `PATCH /api/profile`: cambia solo `telefono`, `perfil` (`{ color }`) y `mutedPushTopics` de la propia cuenta. El nombre, el correo y el rol se cambian desde la administración de usuarios, que también puede cambiar el color.
+- `User.perfil` guarda lo que identifica a la persona en todo el sistema. Se lee siempre con `getUserProfile` (`src/utils/userProfile.js`), que respeta el `color` anterior de las cuentas que no han guardado uno nuevo. Para agregar algo, como una imagen, se suma al esquema y a esa función: sesión, calendario, usuarios y avisos ya envían `perfil` completo.
 - `DELETE /api/profile/sessions`: cierra las demás sesiones de la propia cuenta.
 
 ## Herramientas developer
@@ -140,6 +153,8 @@ En producción, el frontend consulta los cambios de notificaciones cada 30 segun
 La salida de consola presenta solicitudes HTTP con método, estado, duración y usuario; los eventos de workers muestran estado y progreso en barra cuando hay un total conocido. Los colores se activan en terminales interactivas y pueden controlarse con `NO_COLOR` o `FORCE_COLOR`.
 
 ## Dashboard, recursos y exportaciones administrativas
+
+`recentConsultantActivity` sale de `AgencyHistory` y usa el mismo formato que los avisos (`buildConsultantActivity`), sin agrupar. Cuando se crea un archivo (FOR, REP, ANX, REV, Bitácora RP o RME) se guarda la acción `agency_file_created` a nombre de quien lo pidió; `eventKey` es único por archivo, así que regenerarlo no agrega otra entrada, y los procesos automáticos no se registran. `GET /api/agencies/history?actorId=` (admin o developer) devuelve lo que ha hecho una persona en cualquier agencia.
 
 Las rutas `/api/admin/*` requieren `Authorization: Bearer <token>` y una cuenta activa con rol `admin` o `developer`:
 

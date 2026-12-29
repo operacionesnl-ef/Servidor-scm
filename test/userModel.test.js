@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const User = require('../src/models/User');
+const { getUserProfile } = require('../src/utils/userProfile');
 
 test('user role defaults to user and only accepts supported roles', () => {
   const user = new User({ nombre: 'Test', correo: 'test@example.com' });
@@ -16,17 +17,21 @@ test('user role defaults to user and only accepts supported roles', () => {
   assert.equal(new User({ rol: 'owner' }).validateSync().errors.rol.kind, 'enum');
 });
 
-test('consultant color defaults to blue and only accepts six-digit hex values', () => {
+test('the profile color defaults to blue, respects the previous field and only accepts six-digit hex values', () => {
   const user = new User({ nombre: 'Consultor', correo: 'consultor@example.com' });
-  assert.equal(user.color, '#2563eb');
+  assert.deepEqual(getUserProfile(user), { color: '#2563eb' });
+  user.color = '#0055aa'; // cuenta anterior a `perfil`
+  assert.deepEqual(getUserProfile(user), { color: '#0055aa' });
+  user.set('perfil.color', '#AA0055');
+  assert.deepEqual(getUserProfile(user), { color: '#aa0055' });
   assert.equal(new User({
     nombre: 'Consultora',
     correo: 'consultora@example.com',
-    color: '#AABBCC',
+    perfil: { color: '#AABBCC' },
   }).validateSync(), undefined);
   assert.ok(new User({
     nombre: 'Color inválido',
     correo: 'color@example.com',
-    color: 'blue',
-  }).validateSync().errors.color);
+    perfil: { color: 'blue' },
+  }).validateSync().errors['perfil.color']);
 });

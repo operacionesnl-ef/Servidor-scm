@@ -214,7 +214,7 @@ function createPendingInspectionGroups({
   return [scheduleGroup, authorizationGroup].filter(Boolean);
 }
 
-function serializeAnnouncement(notification, userId, { agencyNames = new Map(), actorColors = new Map(), now = new Date() } = {}) {
+function serializeAnnouncement(notification, userId, { agencyNames = new Map(), actorProfiles = new Map(), now = new Date() } = {}) {
   const personal = notification.audience === 'personal';
   const severityPriority = { high: 0, medium: 3, low: LOWEST_PRIORITY };
   const notificationType = notification.notificationType || 'announcement';
@@ -249,7 +249,7 @@ function serializeAnnouncement(notification, userId, { agencyNames = new Map(), 
     ...(agencyName ? { agencyName } : {}),
     ...(notification.actorName ? {
       actorName: notification.actorName,
-      actorColor: actorColors.get(String(notification.createdBy)),
+      actorPerfil: actorProfiles.get(String(notification.createdBy)),
     } : {}),
     ...(info.needsAction && !notification.resolvedAt && notification.eventAt && new Date(notification.eventAt) > now
       ? { needsAction: true } : {}),
@@ -320,7 +320,7 @@ function buildNotificationFeed({
   inspections = [],
   calendarEvents = [],
   agencyNames = new Map(),
-  actorColors = new Map(),
+  actorProfiles = new Map(),
   activity = [],
   now = new Date(),
 }) {
@@ -345,7 +345,7 @@ function buildNotificationFeed({
   });
   const pendingGroups = [...reminders, ...inspectionGroups];
   const announcementItems = groupAnnouncements(collapseThreads(announcements.map((notification) => (
-    serializeAnnouncement(notification, userId, { agencyNames, actorColors, now })
+    serializeAnnouncement(notification, userId, { agencyNames, actorProfiles, now })
   ))));
   const noticedProcessIds = new Set(announcementItems.map(({ processId }) => processId).filter(Boolean));
   const jobs = [

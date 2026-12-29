@@ -18,3 +18,11 @@ test('registers maintenance history before the per-agency history route', () => 
     'the static maintenance route must not be handled as an agency ID',
   );
 });
+
+test('the history of a person is not handled as an agency ID and only admins can read it', () => {
+  const routes = agencyRoutes.stack.filter((layer) => layer.route).map((layer) => layer.route);
+  const index = routes.findIndex(({ path }) => path === '/history');
+  assert.notEqual(index, -1);
+  assert.ok(index < routes.findIndex(({ path }) => path === '/:id'));
+  assert.equal(routes[index].stack[0].name, 'requireAdminOrDeveloper');
+});

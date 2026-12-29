@@ -155,6 +155,7 @@ test('web Google session login creates a cookie and does not return a bearer tok
       correo: user.correo,
       rol: user.rol,
       status: user.status,
+      perfil: { color: '#2563eb' },
       canEditForReports: false,
     });
     assert.equal(Object.hasOwn(response.body, 'token'), false);

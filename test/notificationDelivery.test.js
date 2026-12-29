@@ -83,7 +83,7 @@ function useQueue(t, { isActive = true } = {}) {
     });
   });
   t.mock.method(User, 'findOne', () => ({
-    select() { return this; }, lean: async () => (isActive ? { _id: 'u1', mutedPushTopics: queue.mutedTopics } : null),
+    select() { return this; }, lean: async () => (isActive ? { _id: 'u1', rol: queue.rol || 'consultor', mutedPushTopics: queue.mutedTopics } : null),
   }));
   t.mock.method(pushNotificationService, 'sendPushToUser', async (userId, push) => {
     deliveries.push(push);
@@ -123,6 +123,8 @@ test('non-urgent notices wait ten minutes between pushes and until morning; urge
   queue.add('visit_reminder', { dueAt: after(1), eventAt: after(16) });
   await deliverDuePushes(after(1));
   assert.deepEqual(queue.deliveries.map(({ type }) => type), ['agency_assigned', 'visit_reminder']);
+  // El recordatorio se borra solo: al abrirlo no se intenta marcar como leído.
+  assert.deepEqual(queue.deliveries.map(({ id }) => id), ['n1', undefined]);
   assert.equal(queue.items[1].push.dueAt.toISOString(), after(10).toISOString());
   await deliverDuePushes(after(10)); // el recordatorio salió hace 9 minutos
   assert.equal(queue.deliveries.length, 2);
@@ -187,9 +189,10 @@ test('people without devices or without access receive nothing', async (t) => {
 
 test('a muted topic stays silent on the device and does not hold back the rest', async (t) => {
   const queue = useQueue(t);
-  queue.mutedTopics = ['visitas'];
-  queue.add('visit_cancelled');
-  queue.add('agency_assigned');
+  queue.rol = 'admin';
+  queue.mutedTopics = ['procesos', 'visitas'];
+  queue.add('process_failed');
+  queue.add('visit_cancelled'); // ya no es un tema que pueda elegir: no se queda apagado
   await deliverDuePushes(NOON);
   assert.deepEqual(queue.getStatuses(), ['muted', 'sent']);
   assert.equal(queue.deliveries.length, 1);

@@ -1,11 +1,20 @@
 const mongoose = require('mongoose');
 
+const COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+
+/** Lo que cada quien personaliza y ven los demás. Se lee con `getUserProfile` (utils/userProfile.js). */
+const profileSchema = new mongoose.Schema({
+  color: { type: String, lowercase: true, match: COLOR_PATTERN },
+}, { _id: false });
+
 const userSchema = new mongoose.Schema(
   {
     nombre: { type: String, required: true, trim: true },
     correo: { type: String, required: true, unique: true, lowercase: true, trim: true },
     telefono: { type: String, required: false, unique: true, sparse: true, trim: true },
-    color: { type: String, default: '#2563eb', match: /^#[0-9a-fA-F]{6}$/ },
+    perfil: { type: profileSchema, default: () => ({}) },
+    // Campo anterior a `perfil.color`: solo se lee, en cuentas que no han guardado uno nuevo.
+    color: { type: String, match: COLOR_PATTERN },
     rol: {
       type: String,
       enum: ['developer', 'admin', 'user', 'consultor', 'organizador'],

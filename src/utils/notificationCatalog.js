@@ -12,15 +12,17 @@ const DAY = 24 * HOUR;
  * - ttl: segundos que el aviso push sigue teniendo sentido.
  * - action: qué hizo la persona que lo provocó: "Ana [programó tu visita a] Agencia Norte".
  * - needsAction: la persona tiene que hacer algo; se muestra como botón.
+ * - momentary: solo se anuncia al salir ("Visita en 10 minutos"). No entra en la lista ni en el
+ *   contador, porque minutos después ya no es cierto.
  */
 const DEFAULT_TYPE = {
   topic: 'sistema', icon: 'bell', actionLabel: 'Ver detalles', severity: 'medium', push: true, urgency: 'normal', delay: 20, ttl: 2 * DAY,
 };
 const TYPES = {
   announcement: { icon: 'megaphone' },
-  visit_reminder: { topic: 'visitas', icon: 'alarm-clock', actionLabel: 'Ver visita', priority: 0, severity: 'high', urgency: 'high', delay: 0 },
-  visit_started: { topic: 'visitas', icon: 'alarm-clock', actionLabel: 'Ver visita', priority: 0, severity: 'high', urgency: 'high', delay: 0, ttl: HOUR / 2 },
-  calendar_reminder: { topic: 'visitas', icon: 'alarm-clock', actionLabel: 'Ver calendario', priority: 1, severity: 'high', urgency: 'high', delay: 0 },
+  visit_reminder: { topic: 'visitas', icon: 'alarm-clock', actionLabel: 'Ver visita', priority: 0, severity: 'high', urgency: 'high', delay: 0, momentary: true },
+  visit_started: { topic: 'visitas', icon: 'alarm-clock', actionLabel: 'Ver visita', priority: 0, severity: 'high', urgency: 'high', delay: 0, ttl: HOUR / 2, momentary: true },
+  calendar_reminder: { topic: 'visitas', icon: 'alarm-clock', actionLabel: 'Ver calendario', priority: 1, severity: 'high', urgency: 'high', delay: 0, momentary: true },
   visit_attendance_confirmation: { topic: 'visitas', icon: 'user-check', actionLabel: 'Confirmar asistencia', priority: 1, severity: 'high', urgency: 'high', action: 'te pide confirmar quién irá a', needsAction: true },
   visit_scheduled: { topic: 'visitas', icon: 'calendar-plus', actionLabel: 'Ver visita', priority: 1, action: 'programó tu visita a' },
   visit_changed: { topic: 'visitas', icon: 'calendar-clock', actionLabel: 'Ver visita', priority: 1, urgency: 'high', action: 'cambió tu visita a' },
@@ -42,6 +44,11 @@ const TYPES = {
   pending_schedule: { topic: 'visitas', icon: 'calendar-plus', actionLabel: 'Ver pendientes', priority: 2 },
   pending_authorization: { topic: 'visitas', icon: 'shield-question', actionLabel: 'Ver pendientes', priority: 1 },
 };
+
+/** Valores de `notificationType` que solo se anuncian al salir. */
+const MOMENTARY_TYPES = Object.keys(TYPES)
+  .filter((type) => TYPES[type].momentary)
+  .flatMap((type) => [type, `${type}_auxiliary`]);
 
 /**
  * Avisos que suelen llegar en ráfaga: tres o más del mismo día se muestran como uno solo.
@@ -65,10 +72,10 @@ const MIN_GROUP_SIZE = 3;
 
 /**
  * Temas que cada quien puede apagar en sus dispositivos, según los avisos que recibe su rol.
+ * Los consultores reciben siempre los suyos: no eligen temas.
  * Los avisos generales no se apagan: anuncian, por ejemplo, que el sistema no estará disponible.
  */
 const PUSH_TOPICS_BY_ROLE = {
-  consultor: ['visitas', 'agencias', 'pendientes'],
   admin: ['procesos', 'pendientes'],
   developer: ['procesos', 'pendientes'],
   user: ['procesos'],
@@ -76,6 +83,11 @@ const PUSH_TOPICS_BY_ROLE = {
 
 function getPushTopics({ rol }) {
   return PUSH_TOPICS_BY_ROLE[rol] || [];
+}
+
+/** Solo cuenta lo que la persona puede elegir: si ya no tiene la opción, no queda apagado para siempre. */
+function isTopicMuted(user, topic) {
+  return getPushTopics(user).includes(topic) && Boolean(user.mutedPushTopics?.includes(topic));
 }
 
 function getBaseType(type) {
@@ -112,11 +124,13 @@ function getActorName(actor) {
 module.exports = {
   GROUPED_TYPES,
   MIN_GROUP_SIZE,
+  MOMENTARY_TYPES,
   formatVisitDate,
   getActorName,
   getPushTopics,
   getBaseType,
   getNotificationInfo,
   isAuxiliaryType,
+  isTopicMuted,
   listNames,
 };

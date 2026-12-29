@@ -8,6 +8,8 @@ const { EJSON } = mongoose.mongo.BSON;
 const { getResourceMetrics } = require('../services/resourceMonitor');
 const { getRequestMetricsSnapshot } = require('../services/requestMetrics');
 const { describeDatabase } = require('../services/databaseCatalog');
+const { buildConsultantActivity } = require('../services/teamActivity');
+const { PROFILE_FIELDS } = require('../utils/userProfile');
 const { getSystemSettings } = require('../services/systemSettings');
 const { getActiveResources, getEventLoopStats, getHostInfo, getMongoServerStatus, getProcessCpu } = require('../services/systemTelemetry');
 const GenerationJob = require('../formatosGeneradores/models/GenerationJob');
@@ -90,7 +92,7 @@ async function getDashboard(req, res, next) {
       ? await AgencyHistory.find({ actorId: { $in: consultantIds } })
         .sort({ createdAt: -1, _id: -1 })
         .limit(6)
-        .populate('actorId', 'nombre')
+        .populate('actorId', `nombre ${PROFILE_FIELDS}`)
         .populate('agencyId', 'nombre')
         .lean()
       : [];
@@ -106,15 +108,7 @@ async function getDashboard(req, res, next) {
         sent: sentEmails,
         failed: failedEmails,
       },
-      recentConsultantActivity: consultantHistory
-        .map((entry) => ({
-          id: String(entry._id),
-          consultant: entry.actorId?.nombre || entry.actorName || '',
-          action: entry.summary,
-          agency: entry.agencyId?.nombre || '',
-          at: entry.createdAt,
-        }))
-        .filter((entry) => entry.consultant && entry.action),
+      recentConsultantActivity: buildConsultantActivity(consultantHistory),
     });
   } catch (error) {
     return next(error);

@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildTeamActivity } = require('../src/services/teamActivity');
+const { buildConsultantActivity, buildTeamActivity } = require('../src/services/teamActivity');
 
 const people = new Map([
   ['ana', { _id: 'ana', nombre: 'Ana Ríos', color: '#0055aa' }],
@@ -42,7 +42,7 @@ test('each action says who did it, to which agency and the detail that matters',
   ]);
   assert.match(items[0].detail, /18 dic 2026, 10:00/);
   assert.equal(items[3].detail, 'Cambió: Correo y Gerente');
-  assert.equal(items[0].actorColor, '#0055aa');
+  assert.equal(items[0].actorPerfil.color, '#0055aa');
   assert.equal(items[4].actionUrl, '/agencias/a2?tab=files');
   assert.equal(items[5].actionUrl, undefined);
 });
@@ -76,6 +76,32 @@ test('a deleted group does not come back with the next action, only the new one 
   assert.deepEqual(sentences(build({ history: [...visits, later], hiddenIds })), ['Ana Ríos realizó la visita a Agencia 4']);
   const single = build({ history: [visits[0], visits[1]] })[0];
   assert.deepEqual(sentences(build({ history: [visits[0], visits[1]], hiddenIds: new Set([single.id]) })), ['Ana Ríos realizó la visita a Agencia 1']);
+});
+
+test('the dashboard keeps every consultant entry, including created files and unknown actions', () => {
+  const agencyId = { _id: 'a1', nombre: 'Agencia 1' };
+  const entry = (action, details, values) => history(action, agencyId, details, { actorId: people.get('ana'), ...values });
+  const items = buildConsultantActivity([
+    entry('agency_file_created', { fileCode: 'REV', period: '2026-12' }),
+    entry('agency_file_created', { fileCode: 'RP', period: '2026-12' }),
+    entry('monthly_visit_completed'),
+    entry('monthly_visit_completed'),
+    entry('monthly_visit_completed'),
+    entry('otra_accion', null, { summary: 'Algo nuevo' }),
+    entry('agency_deleted', { name: 'Agencia Vieja' }, { agencyId: null }),
+  ]);
+  assert.deepEqual(sentences(items), [
+    'Ana Ríos creó el archivo REV de Agencia 1',
+    'Ana Ríos creó la Bitácora RP de Agencia 1',
+    ...Array(3).fill('Ana Ríos realizó la visita a Agencia 1'),
+    'Ana Ríos hizo un cambio en Agencia 1',
+    'Ana Ríos eliminó la agencia Agencia Vieja',
+  ]);
+  assert.equal(items[0].detail, 'Período 12/2026');
+  assert.equal(items[0].actionUrl, '/agencias/a1?tab=files');
+  assert.equal(items[5].detail, 'Algo nuevo');
+  assert.equal(items[6].actionUrl, undefined);
+  assert.ok(items.every(({ read }) => read));
 });
 
 test('repeated edits of the same agency count once a day', () => {

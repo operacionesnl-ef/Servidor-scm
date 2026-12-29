@@ -16,12 +16,15 @@ const {
   subscribeToNotificationChanges,
 } = require('../services/notificationEvents');
 const { getTeamActivity } = require('../services/teamActivity');
-const { sendPushToAudience } = require('../services/pushNotificationService');
 const {
   buildNotificationFeed,
   getMexicoPeriod,
+  serializeAnnouncement,
 } = require('../utils/notificationUtils');
+const { getSharedAudiences } = require('../utils/notificationAudience');
 const { getGroupFilter } = require('../utils/notificationGroups');
+const { MOMENTARY_TYPES } = require('../utils/notificationCatalog');
+const { PROFILE_FIELDS, getUserProfile } = require('../utils/userProfile');
 
 const ACTIVE_STATUSES = ['queued', 'processing'];
 const RECENT_COMPLETION_DAYS = 7;
@@ -34,6 +37,8 @@ const PENDING_GROUP_ID_PATTERN = /^pending_(?:files|schedule|authorization):(?:g
 const JOB_ID_PATTERN = /^job:(refresh|integrity|mail):[a-f\d]{24}$/i;
 const ACTIVITY_ID_PATTERN = /^activit(?:y|ies):[a-f\d]{24}$/i;
 const MAX_READ_IDS = 500;
+// Margen para que una pantalla abierta lo reciba, aunque consulte cada 30 segundos.
+const MOMENTARY_WINDOW_MS = 60 * 1000;
 const UNREAD_CATEGORIES = ['reminder', 'personal', 'system', 'activity'];
 
 function isQuickViewNotificationId(id) {
@@ -51,7 +56,7 @@ function isAdministrator(user) {
 /** Avisos que esta persona puede leer o eliminar. */
 function getOwnAudiences(user) {
   return [
-    { audience: { $in: ['all', ...(isAdministrator(user) ? ['admin'] : [])] } },
+    ...getSharedAudiences(user),
     { audience: 'personal', recipientUserId: user._id },
   ];
 }
@@ -90,14 +95,14 @@ function buildPanel(feed, items) {
   };
 }
 
-/** Color de quien provocó cada aviso, el mismo que tiene en el calendario. */
-async function getActorColors(announcements) {
+/** Perfil visible de quien provocó cada aviso, para su avatar. */
+async function getActorProfiles(announcements) {
   const ids = [...new Set(announcements
     .filter(({ actorName, createdBy }) => actorName && createdBy)
     .map(({ createdBy }) => String(createdBy)))];
   if (!ids.length) return new Map();
-  const people = await User.find({ _id: { $in: ids } }).select('color').lean();
-  return new Map(people.map(({ _id, color }) => [String(_id), color]));
+  const people = await User.find({ _id: { $in: ids } }).select(PROFILE_FIELDS).lean();
+  return new Map(people.map((person) => [String(person._id), getUserProfile(person)]));
 }
 
 /** Nombres de agencias que ya no están en la lista del usuario (por ejemplo, las que dejó de atender). */
@@ -111,6 +116,18 @@ async function getAgencyNames(agencies, announcements) {
     others.forEach((agency) => names.set(String(agency._id), agency.nombre));
   }
   return names;
+}
+
+/** Recordatorios que acaban de salir: la campana los anuncia una vez y no los guarda. */
+async function getMoments(userId, now) {
+  const moments = await Notification.find({
+    audience: 'personal',
+    recipientUserId: userId,
+    notificationType: { $in: MOMENTARY_TYPES },
+    createdAt: { $gte: new Date(now.getTime() - MOMENTARY_WINDOW_MS) },
+    readBy: { $ne: userId },
+  }).sort({ createdAt: -1 }).lean();
+  return moments.map((notification) => serializeAnnouncement(notification, userId, { now }));
 }
 
 function streamNotificationEvents(req, res) {
@@ -165,19 +182,22 @@ async function getNotifications(req, res, next) {
         .select('_id nombre status archivos reviewPeriods consultantId auxiliaryConsultantId')
         .lean()
       : Promise.resolve([]);
-    const [agencies, monthlyRecords, announcements, refreshJobs, mailJobs, activity] = await Promise.all([
+    const [agencies, monthlyRecords, announcements, refreshJobs, mailJobs, activity, moments] = await Promise.all([
       agenciesPromise,
       isAdmin || isConsultant
         ? AgencyMonthlyFiles.find({ period: getPeriodKey(period) }).select('agencyId archivos').lean()
         : [],
       Notification.find({
         expiresAt: { $gt: now },
+        notificationType: { $nin: MOMENTARY_TYPES },
         $or: [
-          {
-            audience: isAdmin ? { $in: ['all', 'admin'] } : 'all',
+          ...getSharedAudiences(req.user).map((shared) => ({
+            ...shared,
+            // Un aviso retirado o vencido ya no se ve; se conserva en Avisos globales.
+            visibleUntil: { $not: { $lte: now } },
             // Quien se incorpora no recibe de golpe los avisos anteriores a su llegada.
             ...(req.user.createdAt ? { createdAt: { $gte: req.user.createdAt } } : {}),
-          },
+          })),
           { audience: 'personal', recipientUserId: userId },
         ],
       }).sort({ createdAt: -1 }).limit(MAX_FEED_NOTIFICATIONS).lean(),
@@ -198,6 +218,7 @@ async function getNotifications(req, res, next) {
       }).select('ownerEmail status year month total completed currentName templateName createdAt updatedAt')
         .sort({ updatedAt: -1 }).limit(30).lean(),
       isAdmin ? getTeamActivity(req.user, now) : [],
+      req.query?.view === 'panel' ? getMoments(userId, now) : [],
     ]);
     const agencyIds = agencies.map((agency) => agency._id);
     const inspections = agencyIds.length
@@ -261,7 +282,7 @@ async function getNotifications(req, res, next) {
       calendarEvents,
       announcements: visibleAnnouncements,
       agencyNames: await getAgencyNames(agencies, visibleAnnouncements),
-      actorColors: await getActorColors(visibleAnnouncements),
+      actorProfiles: await getActorProfiles(visibleAnnouncements),
       activity,
       refreshJobs: isConsultant ? [] : refreshJobs,
       mailJobs: isConsultant ? [] : mailJobs,
@@ -281,6 +302,7 @@ async function getNotifications(req, res, next) {
     if (req.query?.view === 'panel') {
       return res.json({
         ...buildPanel(feed, items),
+        moments,
         unreadCount: items.filter(isUnread).length,
         period: periodInfo,
       });
@@ -415,10 +437,7 @@ async function markAllNotificationsRead(req, res, next) {
       Notification.updateMany(
         {
           readBy: { $ne: req.user._id },
-          $or: [
-            { audience: isAdministrator(req.user) ? { $in: ['all', 'admin'] } : 'all' },
-            { audience: 'personal', recipientUserId: req.user._id },
-          ],
+          $or: getOwnAudiences(req.user),
         },
         { $addToSet: { readBy: req.user._id } },
         { timestamps: false },
@@ -438,58 +457,10 @@ async function markAllNotificationsRead(req, res, next) {
   }
 }
 
-async function publishGlobalNotification(req, res, next) {
-  try {
-    const { title, message, severity = 'low', audience = 'all' } = req.body || {};
-    if (
-      typeof title !== 'string' || !title.trim() || title.trim().length > 160 ||
-      typeof message !== 'string' || !message.trim() || message.trim().length > 2000 ||
-      !['low', 'medium', 'high'].includes(severity) ||
-      !['all', 'admin'].includes(audience)
-    ) {
-      return res.status(400).json({ message: 'Indica un título, mensaje, gravedad y audiencia válidos.' });
-    }
-
-    const notification = await Notification.create({
-      title: title.trim(),
-      message: message.trim(),
-      severity,
-      audience,
-      notificationType: 'announcement',
-      ...(req.user.nombre ? { actorName: req.user.nombre } : {}),
-      createdBy: req.user._id,
-    });
-    let push = { total: 0, sent: 0 };
-    try {
-      push = await sendPushToAudience(notification.audience, {
-        title: notification.title,
-        body: notification.message,
-        url: '/notificaciones',
-        tag: `announcement-${notification._id}`,
-      inFeed: true,
-      });
-    } catch (error) {
-      console.error('[Push] No se pudo distribuir el aviso global:', error.message);
-    }
-    return res.status(201).json({
-      id: String(notification._id),
-      title: notification.title,
-      message: notification.message,
-      severity: notification.severity,
-      audience: notification.audience,
-      createdAt: notification.createdAt,
-      push,
-    });
-  } catch (error) {
-    return next(error);
-  }
-}
-
 module.exports = {
   getNotifications,
   hideNotificationFromQuickView,
   markAllNotificationsRead,
   markNotificationRead,
-  publishGlobalNotification,
   streamNotificationEvents,
 };

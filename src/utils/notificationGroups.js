@@ -46,7 +46,7 @@ function createGroup(type, day, items, agencyCount) {
     scope: 'personal',
     title: title(agencyCount),
     summary: `${names || 'Abre el aviso para ver cuáles son'}.${actors.length === 1 ? ` Lo hizo ${actors[0]}.` : ''}`,
-    ...(actors.length === 1 ? { actorName: actors[0], actorColor: latest.actorColor } : {}),
+    ...(actors.length === 1 ? { actorName: actors[0], actorPerfil: latest.actorPerfil } : {}),
     ...(actors.length === 1 && action
       ? { action, subject: `${agencyCount} ${noun}`, detail: names } : {}),
     createdAt: latest.createdAt,

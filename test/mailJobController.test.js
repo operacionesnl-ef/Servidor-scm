@@ -172,38 +172,48 @@ test('omits an optional file when its period cannot be validated', () => {
   assert.deepEqual(resolveAgencyAttachments(agency, template, 2026, 10), []);
 });
 
+test('treats ANX as optional even when the template does not mark it', () => {
+  const template = { archivosIndividuales: ['REP', 'ANX'], archivosOpcionales: [] };
+  const archivo3 = { driveId: 'drive-rep', nombre: 'REP-2026-10.xlsx', periodYear: 2026, periodMonth: 10 };
+
+  assert.deepEqual(
+    resolveAgencyAttachments({ nombre: 'Agencia Norte', archivos: { archivo3 } }, template, 2026, 10),
+    [{ code: 'REP', driveId: 'drive-rep', nombre: 'REP-2026-10.xlsx' }],
+  );
+});
+
 test('does not omit a required file just because its period differs', () => {
   const agency = {
     nombre: 'Agencia Norte',
     archivos: {
-      archivo1: {
-        driveId: 'drive-anx',
-        nombre: 'ANX-anexo-2026-07.pdf',
+      archivo3: {
+        driveId: 'drive-rep',
+        nombre: 'REP-reporte-2026-07.pdf',
         periodYear: 2026,
         periodMonth: 7,
       },
     },
   };
   const template = {
-    archivosIndividuales: ['ANX'],
+    archivosIndividuales: ['REP'],
     archivosOpcionales: [],
   };
 
   assert.deepEqual(resolveAgencyAttachments(agency, template, 2026, 10), [
-    { code: 'ANX', driveId: 'drive-anx', nombre: 'ANX-anexo-2026-07.pdf' },
+    { code: 'REP', driveId: 'drive-rep', nombre: 'REP-reporte-2026-07.pdf' },
   ]);
 });
 
 test('continues to reject an absent required agency attachment', () => {
   const agency = { nombre: 'Agencia Norte', archivos: {} };
   const template = {
-    archivosIndividuales: ['ANX'],
+    archivosIndividuales: ['REP'],
     archivosOpcionales: [],
   };
 
   assert.throws(
     () => resolveAgencyAttachments(agency, template),
-    /Falta el archivo ANX para Agencia Norte/,
+    /Falta el archivo REP para Agencia Norte/,
   );
 });
 

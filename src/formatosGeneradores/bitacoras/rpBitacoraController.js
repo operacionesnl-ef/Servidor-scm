@@ -8,6 +8,7 @@ const {
   saveRpBitacoraMonth,
 } = require('./rpBitacoraService');
 const { setRpSupportCapture } = require('./rpSupportCaptureService');
+const { recordAgencyFileCreated } = require('../../services/agencyFileHistory');
 
 function failure(res, status, code, message, details) {
   return res.status(status).json({
@@ -47,6 +48,18 @@ function getPeriod(req) {
   };
 }
 
+async function recordCreatedWorkbook(req, agencyId, { createdFile, fileId, fileName }) {
+  if (!createdFile) return;
+  await recordAgencyFileCreated({
+    agencyId,
+    actor: req.user,
+    fileCode: 'RP',
+    fileKey: fileId,
+    fileName,
+    period: String(getPeriod(req).year),
+  });
+}
+
 async function listAgencyRpBitacoraYears(req, res, next) {
   const agencyId = getAgencyId(req, res);
   if (!agencyId) return undefined;
@@ -68,6 +81,7 @@ async function ensureAgencyRpBitacoraMonth(req, res, next) {
       folderId: req.body?.folderId,
       userId: req.user?._id,
     });
+    await recordCreatedWorkbook(req, agencyId, { createdFile: data.createdFile, ...data.file });
     return res.json({ success: true, data });
   } catch (error) {
     return handleError(error, res, next);
@@ -100,6 +114,9 @@ async function saveAgencyRpBitacoraMonth(req, res, next) {
       responsibleTechnicalName: req.body?.responsibleTechnicalName,
       records: req.body?.records,
       userId: req.user?._id,
+    });
+    await recordCreatedWorkbook(req, agencyId, {
+      createdFile: data.createdFile, fileId: data.fileId, fileName: data.bitacora?.fileName,
     });
     return res.json({ success: true, data });
   } catch (error) {

@@ -92,7 +92,11 @@ const RULES = [
   ['PUT', /^\/(for-aud-amb|rep|rev)\//, 'reportes', 'Editó un reporte'],
 
   ['POST', /^\/google-drive\/watch\//, 'drive', 'Administró la sincronización de Drive'],
-  ['POST', /^\/notifications\/broadcast/, 'notificaciones', 'Publicó un aviso global'],
+  ['PATCH', /^\/notifications\/broadcast\/[^/]+\/withdraw/, 'avisos', 'Retiró un aviso global'],
+  ['PUT', /^\/notifications\/broadcast\/scheduled\//, 'avisos', 'Editó un aviso programado'],
+  ['PATCH', /^\/notifications\/broadcast\/scheduled\//, 'avisos', 'Pausó o reanudó un aviso programado'],
+  ['DELETE', /^\/notifications\/broadcast\/scheduled\//, 'avisos', 'Eliminó un aviso programado'],
+  ['POST', /^\/notifications\/broadcast/, 'avisos', 'Publicó o programó un aviso global'],
   ['PATCH', /^\/notifications/, 'notificaciones', 'Marcó u ocultó notificaciones'],
   ['POST', /^\/activity\/[^/]+\/restore/, 'recuperacion', 'Restauró un registro eliminado'],
 ].map(([methods, pattern, module, label]) => ({

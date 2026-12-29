@@ -28,7 +28,7 @@ const {
   getAgencyMaintenanceHistory,
   getAgencyRefreshJob,
 } = require('../controllers/agencyController');
-const { getAgencyHistory } = require('../controllers/agencyHistoryController');
+const { getActorHistory, getAgencyHistory } = require('../controllers/agencyHistoryController');
 const {
   getAgencyPersonalization,
   getAgencyTags,
@@ -113,6 +113,7 @@ router.patch('/tags/:tagId', requireAdminOrDeveloper, updateAgencyTag);
 router.delete('/tags/:tagId', requireAdminOrDeveloper, deleteAgencyTag);
 router.get('/emails', getAgencyEmails);
 router.get('/maintenance/history', getAgencyMaintenanceHistory);
+router.get('/history', requireAdminOrDeveloper, getActorHistory);
 router.get('/:id/notes', getAgencyNotes);
 router.get('/:id/history', getAgencyHistory);
 router.post('/:id/notes', appendAgencyNote);

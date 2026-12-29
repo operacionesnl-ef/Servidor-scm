@@ -9,6 +9,7 @@ const pushNotificationService = require('./pushNotificationService');
 const { getAgencyConsultants } = require('../utils/agencyConsultants');
 const { getMexicoPeriod, getMissingCurrentReportCodes } = require('../utils/notificationUtils');
 const { isDaytime } = require('../utils/pushSchedule');
+const { isTopicMuted } = require('../utils/notificationCatalog');
 
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const RECIPIENT_ROLES = ['admin', 'developer', 'consultor'];
@@ -91,7 +92,7 @@ async function dispatchForPeriod(now, period) {
       ? countsByConsultant.get(String(userId)) || { files: 0, visits: 0 }
       : { files: globalMissingCount, visits: 0 };
     if ((!counts.files && !counts.visits) || user.lastPushReminderPeriod === period.key) continue;
-    if (user.mutedPushTopics?.includes('pendientes')) continue;
+    if (isTopicMuted(user, 'pendientes')) continue;
     if (!await Subscription.exists({ userId })) continue;
 
     const claimed = await User.findOneAndUpdate(

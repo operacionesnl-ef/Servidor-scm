@@ -6,6 +6,7 @@ const {
   kickGenerationQueue,
   registerGenerationProcessor,
 } = require('../services/generationQueue');
+const { recordAgencyFileCreated } = require('../../services/agencyFileHistory');
 const { RmeValidationError, normalizeGenerationOptions } = require('./rmeSchedule');
 const { TEMPLATE_VERSION } = require('./rmeWorkbookService');
 const { generateRmeYear, rmeStore } = require('./rmeBitacoraService');
@@ -92,13 +93,24 @@ function isPermanentFailure(error) {
 async function startRmeBitacoraWorker() {
   registerGenerationProcessor(RME_JOB_TYPE, async (job, logStep) => {
     try {
-      return await generateRmeYear({
+      const result = await generateRmeYear({
         agencyId: String(job.entityId),
         year: job.revision,
         input: job.payload || {},
         userId: job.userId,
         logStep,
       });
+      if (result.status === 'created') {
+        await recordAgencyFileCreated({
+          agencyId: job.entityId,
+          userId: job.userId,
+          fileCode: 'RME',
+          fileKey: result.file.fileId,
+          fileName: result.file.fileName,
+          period: String(job.revision),
+        });
+      }
+      return result;
     } catch (error) {
       if (isPermanentFailure(error)) error.retryable = false;
       throw error;

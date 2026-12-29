@@ -8,6 +8,7 @@ const { getAgencyConsultants } = require('../utils/agencyConsultants');
 const { ensureMonthlyInspections } = require('./agencyMonthlyInspectionReminders');
 const { dispatchMonthlyReportReminders } = require('./monthlyReportReminderWorker');
 const { logEvent } = require('../utils/consoleLogger');
+const { trackWorkerRun } = require('../utils/workerStatus');
 
 const CALENDAR_REMINDER_POLL_MS = 60 * 1000;
 const INSPECTION_CHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -225,9 +226,9 @@ function ensureMonthlyInspectionsIfDue(now = Date.now()) {
 function runCalendarReminderWorker() {
   if (workerPromise) return workerPromise;
   workerPromise = Promise.all([
-    dispatchCalendarReminders(),
+    trackWorkerRun('visit_reminders', () => dispatchCalendarReminders()),
     ensureMonthlyInspectionsIfDue(),
-    dispatchMonthlyReportReminders(),
+    trackWorkerRun('monthly_digest', () => dispatchMonthlyReportReminders()),
   ])
     .catch((error) => {
       logEvent('calendar_reminder_worker_failed', { message: error.message });

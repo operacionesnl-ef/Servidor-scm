@@ -420,6 +420,14 @@ Flujo:
 4.  El backend obtiene el contenido desde Google Drive.
 5.  El contenido se entrega al visor sin exponer credenciales de Google.
 
+El refresh token del backend debe incluir `https://www.googleapis.com/auth/drive`
+para actualizar los libros existentes que EFCORE descubre automáticamente.
+Este scope es restringido y permite leer y escribir todos los archivos de Drive
+accesibles a la cuenta autorizada. Después de cambiarlo, hay que volver a
+autorizar Drive, confirmar `grantedScopes`, actualizar
+`GOOGLE_OAUTH_REFRESH_TOKEN` y reiniciar el backend; los tokens existentes no
+reciben scopes nuevos automáticamente.
+
 Evaluar si la integración requiere soporte de solicitudes
 parciales/rangos (`Range`) para documentos grandes. Si la librería puede
 trabajar con el archivo completo, se puede entregar el contenido como
@@ -841,23 +849,62 @@ autenticación, controladores y servicios que ya utiliza EFCORE.
 | GET | `/api/admin/documentos/asignaciones` y `/api/admin/documentos/asignaciones/:agencyId` | `admin`, `developer` | Consulta asignaciones y su estado de descubrimiento. |
 | PUT | `/api/admin/documentos/asignaciones/:agencyId/carpetas` | `developer` | Corrige manualmente la carpeta de Excel y/o PDF, validando su pertenencia a la raíz configurada directamente en Drive; registra auditoría. |
 | PUT | `/api/admin/documentos/asignaciones/:agencyId/aplicabilidad` | `developer` | Define por agencia `rp` y/o `rme` como `enable` o `disable`; una agencia sin clasificación queda en `pending`. |
+| POST | `/api/admin/documentos/motor-busqueda/sondeo` | `developer` | Ejecuta el motor en solo lectura y transmite el resultado CSV sin crear trabajos, revisiones ni relaciones en MongoDB. |
+| POST | `/api/admin/documentos/motor-busqueda` | `developer` | Encola la ejecución persistente del motor; consulta ambas raíces y guarda libros, PDF, revisiones y resultados del reporte. |
+| GET | `/api/admin/documentos/motor-busqueda/:runId` | `developer` | Consulta el estado, avance y resumen de la ejecución persistente. |
+| GET | `/api/admin/documentos/motor-busqueda/:runId/reporte` | `developer` | Descarga el CSV completo de archivos y resultados de la ejecución. |
 
 El sondeo transmite el reporte `.txt` en la respuesta HTTP, no modifica
 Drive, no guarda el inventario ni el estado del sondeo en MongoDB y no lo
-envía a servicios externos. Solo la configuración, las asignaciones y el
-trabajo del descubrimiento definitivo tienen persistencia. El recorrido
-tiene límites explícitos de 50.000 elementos y 20 niveles por raíz. El
-descubrimiento vuelve a consultar ambas raíces y no guarda asignaciones si
-ese recorrido tiene errores o queda truncado.
+envía a servicios externos. El motor de clasificación también ofrece una
+vista previa CSV descargable que no escribe en MongoDB. La vista previa y la
+ejecución persistente muestran en la consola la raíz actual y el avance de
+lectura cada 250 elementos y al terminar cada raíz. La ejecución persistente
+usa trabajos separados y conserva sus resultados descargables; si el
+recorrido presenta errores o truncamiento, no actualiza relaciones
+documentales. Ambos motores respetan los límites de 50.000 elementos y 20
+niveles por raíz.
 
-La asociación automática actual solo asigna carpetas con coincidencia
-única por nombre normalizado de agencia o razón social. Coincidencias
-múltiples quedan ambiguas. No se asignan todavía libros Excel ni PDF:
-el patrón de nombre del libro RP sigue sin validarse y debe confirmarse
-revisando el `.txt`. El panel developer permite configurar raíces,
-descargar/revisar el sondeo y consultar/corregir asignaciones. La
-integración del Watch existente y la clasificación automática de archivos
-siguen pendientes.
+La clasificación de bitácoras y PDF ya aplica las reglas de
+`motor_busqueda.md`, incluidas normalización y alias, coincidencia
+conservadora de agencias, periodo, razón social, fecha, folio y resolución
+de duplicados. Para la búsqueda difusa, normaliza acentos, mayúsculas y
+separadores espacio/guion bajo; quita el sufijo de ciudad del nombre
+registrado y pondera los tokens de marca (35%) y sucursal (65%). También
+reconoce como sufijos de ubicación `MONTERREY`, `SAN NICOLAS`,
+`SAN PEDRO`, `GUADALUPE` y `SALTILLO` cuando el catálogo no tiene `ciudad`;
+la ubicación sigue participando en la desambiguación y no se elimina si es
+la única sucursal. La asignación por similitud solo ocurre cuando el
+candidato único con mayor puntuación supera 75%; las coincidencias exactas,
+reglas especiales y marca única conservan su asignación determinista. Una
+nave registrada de forma única tiene prioridad como marca propia. Los
+porcentajes y candidatos sugeridos aparecen en el CSV y en los registros de
+revisión. Una puntuación igual o inferior a 75%, empates o ambigüedad
+geográfica no se asignan.
+
+Los `.xlsx` de la raíz de bitácoras se evalúan como candidatos; se reconoce
+RP por `RP`, `Bitácora` o `Residuos Peligrosos`. Si no hay indicador de tipo,
+se sugiere la agencia pero no se asigna automáticamente. Los nombres que
+indiquen solo RME se excluyen del guardado RP, pero el CSV sí muestra la
+agencia candidata y su porcentaje; los que indiquen ambos módulos quedan
+para revisión. El año se extrae de tokens normalizados incluso cuando va
+separado con `_`; si falta, se sugiere la agencia pero no se asigna un año.
+Los archivos con extensión no admitida o año fuera del rango siguen
+ignorados y el CSV expone el motivo. Para validar PDF se eliminan sufijos
+societarios; la razón social se puede reconocer en una carpeta o en el
+nombre del PDF para acotar agencias, pero la sucursal todavía debe coincidir
+con el catálogo. Se permiten nombres de carpeta cortos que sean frases
+consecutivas de la razón social canónica. Los periodos PDF aceptan meses
+completos o abreviados con año de dos o cuatro dígitos en la carpeta o en el
+nombre (`FEBRERO 26`, `ABR26`); las fechas aceptan `d-m-aa` y `ddmmaa`, y
+folios `COT` más dígitos cuando no hay fecha diaria. La ejecución persistente actualiza
+`DocumentAgencyAssignment.documents.rp`, registra
+los casos pendientes, duplicados y reemplazos en
+`archivos_revision_motor`, y conserva un
+resultado por archivo para exportar el CSV. La integración del Watch
+existente sigue pendiente; los nombres y rutas reales de Drive deben
+confirmarse con una ejecución de prueba antes de habilitar una ejecución
+persistente en producción.
 
 ### 11.1 Validaciones obligatorias
 
@@ -1200,7 +1247,7 @@ backend revisado**.
 
 | Área | Estado | Qué existe y qué falta |
 |---|---|---|
-| Conexión con Google Drive | [x] | Cliente OAuth backend, scopes `drive.file` y `drive.metadata.readonly`, refresh token configurado en servidor y endpoints de estado/autorización. La configuración raíz actual es `GOOGLE_DRIVE_ROOT_FOLDER_ID`; también la usan varios generadores. No se debe asumir que esa carpeta sea automáticamente la carpeta madre RP/RME. |
+| Conexión con Google Drive | [x] | Cliente OAuth backend, scope `drive` restringido para leer/actualizar archivos existentes, refresh token configurado en servidor y endpoints de estado/autorización. La configuración raíz actual es `GOOGLE_DRIVE_ROOT_FOLDER_ID`; también la usan varios generadores. No se debe asumir que esa carpeta sea automáticamente la carpeta madre RP/RME. |
 | Recorrido y localización | [~] | El refresco de agencia recorre recursivamente la carpeta `Agency.archivos.carpetaPrincipal`, pagina resultados y aplica límites de 5.000 descendientes y profundidad 8. Clasifica los cuatro tipos mensuales actuales (ANX, FOR, REP, REV), no el flujo documental RP/RME descrito. El refresco manual vuelve a recorrer esa carpeta para el período solicitado. |
 | Descubrimiento persistente y Watch | [~] | Ya hay un Watch de cuenta con cursor durable, registro de carpetas/archivos, eventos y cola de refresco por agencia/período. Actualmente resuelve agencias sólo a través de `Agency.archivos.carpetaPrincipal` y el worker refresca los cuatro slots mensuales ANX/FOR/REP/REV en la ventana del mes actual y anterior. Requiere adaptación para las dos raíces RP, libros anuales y múltiples manifiestos mensuales. |
 | Modelos y asignaciones | [~] | `Agency` guarda carpeta principal/base y patrones aprendidos; `AgencyMonthlyFiles` guarda cuatro slots por agencia y período con ID, ruta, MIME, peso y `modifiedTime`. `DriveFolderRegistry` y `DriveFileSyncRegistry` conservan jerarquías y metadata de Drive. No existe hoy asignación documental RP/RME, indicador de aplicabilidad por agencia, último registro interpretado ni versión de edición. |
@@ -1563,3 +1610,95 @@ crear una colección para sus elementos:
 
 **Validación:** 23 pruebas focalizadas frontend y 5 pruebas del servicio
 backend aprobadas; build frontend compilado sin warnings.
+
+### Entrada — 2026-12-10 — Motor de búsqueda RP y bitácoras por agencia
+
+**Estado:** motor y pantallas implementados; pendiente validar contra las
+raíces y archivos reales de Drive.
+
+- Añadí clasificación determinista para Excel `.xlsx` y PDF, con alias,
+casos especiales, selección conservadora de agencia, periodo de carpeta,
+validación de razón social/fecha/folio y resolución de duplicados.
+- El sondeo del motor descarga un CSV en modo de solo lectura y no escribe
+en MongoDB. La ejecución persistente procesa ambas raíces en un worker,
+mantiene la idempotencia por ID de Drive y actualiza
+`DocumentAgencyAssignment.documents.rp`.
+- Los archivos que requieren revisión, duplicados y bitácoras reemplazadas
+se registran en `archivos_revision_motor`. Cada archivo recorrido queda
+incluido en el CSV de una ejecución persistente.
+- Si la coincidencia exacta no encuentra una agencia, compara frases con
+texto sin acentos, en mayúsculas y con espacios normalizados (incluidos
+`_`). Solo persiste una coincidencia difusa única con puntuación superior
+a 75%; los porcentajes, candidatos principales y casos bajo el umbral
+quedan visibles en el CSV/revisión. Los archivos `ignored` continúan
+obedeciendo los filtros de entrada, independientemente de la similitud.
+- El panel developer permite ejecutar ambos modos y descarga el resultado
+CSV al concluir la ejecución persistente. La ficha de agencia incorpora
+el apartado **Bitácoras**, visible a `admin` y `developer`, con los libros
+Excel anuales y los PDF por periodo.
+- Validación: 18 pruebas focalizadas backend y 70 pruebas focalizadas
+frontend aprobadas; `npm run build` frontend compiló correctamente.
+Todavía no se ejecutó el motor con la cuenta autorizada ni se verificaron
+los resultados contra las rutas reales de Drive.
+
+### Entrada — 2026-12-10 — Ajuste de tokens y filtro de Excel RP
+
+- El motor separa nombres por espacios, `_` y puntuación, repara acentos
+  mal codificados y filtra tokens de tipo (`RP`), año, marca y sucursal.
+- Los `.xlsx` de la raíz de bitácoras se procesan aunque no digan
+  `Bitácora`, si indican RP por `RP` o `Residuos Peligrosos`; los nombres
+  sin indicador de tipo se dejan en revisión. Se excluyen los identificados
+  solo como RME. Si falta el año, se muestra la agencia candidata y el
+  porcentaje en revisión, sin inventar el año. Si el nombre contiene ambos
+  módulos, queda pendiente.
+- La puntuación compara tokens de marca (35%) y sucursal (65%); solo una
+  candidata única con más de 75% se asigna automáticamente. Los archivos
+  descartados muestran el motivo en el CSV.
+- Validación focalizada posterior al ajuste: 18 pruebas backend aprobadas;
+  las cuatro suites frontend (70 pruebas) siguen aprobadas. El cambio no
+  modificó archivos del frontend.
+
+### Entrada — 2026-12-10 — Ajustes con CSV revisado manualmente
+
+- El CSV `motor-busqueda-preview-RP-20261210-175137761.csv` mostró dos
+  problemas: el nombre de agencia incluía la ciudad al final y la
+  comparación de razón social exigía coincidencia literal pese a sufijos
+  societarios o carpetas abreviadas. Se normalizan esos casos; también se
+  agregaron las referencias `UNI` → Universidad y `Pape` → Monclova (KIA),
+  se prioriza la marca de vehículo sobre tokens de grupo como `CLEBER` y
+  una nave única tiene prioridad sobre la marca comercial.
+- El motor ahora muestra la agencia candidata para archivos RME en modo
+  de solo lectura, pero conserva su exclusión del guardado de documentos RP.
+  Los `.xlsx` RME no se insertan como libros RP.
+- Reproducción del CSV contra el snapshot de 84 agencias de
+  `src/scripts/agencies.json` y sus 354 archivos: 236 asignados, 32
+  reemplazados, 1 duplicado, 81 ignorados (79 RME fuera del guardado RP y
+  2 extensiones no admitidas) y 4 pendientes legítimos (3 sin año y un PDF
+  sin folio). Las 78 filas RME con agencia manualmente indicada encontraron
+  la misma agencia en el snapshot.
+- Validación focalizada final: 22 pruebas backend aprobadas; las cuatro
+  suites frontend (70 pruebas) ya aprobadas previamente no requieren
+  cambios para este ajuste. La reproducción usa el snapshot del repositorio;
+  falta regenerar la vista previa contra el catálogo vivo de MongoDB.
+
+### Entrada — 2026-12-10 — Periodos y razones sociales de soportes
+
+- Se reconocen periodos de carpetas/nombres con meses abreviados y años de
+  dos dígitos, fechas PDF compactas `ddmmaa` y folios `COT###`.
+- La razón social en la ruta o el nombre acota agencias sin sustituir la
+  coincidencia de sucursal; se añadieron alias observados en el CSV de
+  agencias y los ejemplos manuales.
+- La vista previa y el worker reportan en consola el avance de lectura de
+  Drive. La vista previa mantiene su descarga CSV de solo lectura y el reporte
+  persistente continúa disponible al terminar la ejecución.
+- Los ejemplos se reprodujeron contra `agencies.csv`. “GWM Vasconcelos”
+  queda pendiente porque el catálogo proporcionado solo registra GWM Linda
+  Vista y GWM Tampico; no se asigna a una sucursal distinta por aproximación.
+
+### Entrada — 2026-12-10 — Variantes LYP y rutas de enero/abril
+
+- Se normalizan errores y variantes de `LAMINADO YP`/`LYP`, la razón social
+  abreviada `PLAZA AUTO`, `GPE2Q` y el error `VAZCONCELOS`.
+- Se verificaron los ocho nombres corregidos con el catálogo de agencias:
+  Honda LYP, Nave 2, Nissan Guadalupe/LYP, BYD Vasconcelos y Toyota LYP,
+  incluidos folios y fechas compactas cuando aparecen.

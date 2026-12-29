@@ -75,6 +75,8 @@ test('calendar reminder worker claims and dispatches an assigned reminder only o
     assert.match(persistedNotification.message, /Agencia Norte/);
     assert.match(persistedNotification.message, /visita hoy en 10 minutos/);
     assert.match(persistedNotification.actionUrl, /tab=inspections/);
+    // Es momentáneo: se borra solo en cuanto deja de servir para reintentar el push.
+    assert.ok(persistedNotification.expiresAt.getTime() - Date.now() <= 30 * 60 * 1000);
   } finally {
     CalendarEvent.find = originalFind;
     CalendarEvent.updateOne = originalUpdateOne;

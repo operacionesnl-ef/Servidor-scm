@@ -61,11 +61,11 @@ test('a notice says who did what, and keeps asking until it is answered', () => 
   const request = notice(1, {
     notificationType: 'visit_attendance_confirmation_auxiliary', detail: '28 dic 2026, 10:00', eventAt, createdBy: 'ana', readBy: [userId],
   });
-  const colors = { actorColors: new Map([['ana', '#0055aa']]) };
+  const colors = { actorProfiles: new Map([['ana', { color: '#0055aa' }]]) };
   const [item] = feed([request], colors).items;
   assert.equal(`${item.actorName} ${item.action} ${item.subject}`, 'Ana te pide confirmar quién irá a Agencia 1');
   assert.equal(item.detail, '28 dic 2026, 10:00');
-  assert.equal(item.actorColor, '#0055aa');
+  assert.equal(item.actorPerfil.color, '#0055aa');
   assert.equal(item.needsAction, true);
   assert.equal(feed([{ ...request, resolvedAt: new Date() }]).items[0].needsAction, undefined);
   assert.equal(feed([{ ...request, eventAt: new Date('2026-12-20T16:00:00.000Z') }]).items[0].needsAction, undefined);

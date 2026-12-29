@@ -17,13 +17,18 @@ let lastPendingAt = 0;
 
 /**
  * Anuncia un aviso nuevo o un cambio de lectura.
- * target: { userId } solo a esa persona, { admins: true } a administradores; sin él, a todos.
+ * target: { userId } solo a esa persona, { admins: true } a administradores,
+ * { roles, userIds } a esos roles y personas; sin él, a todos.
  */
 function publishNotificationChange(target) {
   const isScheduled = Boolean(noticeChange);
-  noticeChange ||= { everyone: false, admins: false, userIds: new Set() };
+  noticeChange ||= { everyone: false, admins: false, userIds: new Set(), roles: new Set() };
   if (target?.userId) noticeChange.userIds.add(String(target.userId));
   else if (target?.admins) noticeChange.admins = true;
+  else if (target?.roles || target?.userIds) {
+    (target.roles || []).forEach((role) => noticeChange.roles.add(role));
+    (target.userIds || []).forEach((id) => noticeChange.userIds.add(String(id)));
+  }
   else noticeChange.everyone = true;
   if (isScheduled) return;
   const timer = setTimeout(() => {
@@ -50,6 +55,7 @@ function publishPendingChange() {
 function isChangeForUser(change, user) {
   return change.everyone
     || change.userIds.has(String(user?._id))
+    || Boolean(change.roles?.has(user?.rol))
     || (change.admins && ['admin', 'developer'].includes(user?.rol));
 }
 

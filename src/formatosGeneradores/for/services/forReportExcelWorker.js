@@ -15,6 +15,7 @@ const {
   uploadGeneratedExcelToDrive,
 } = require('./forReportDriveStorage');
 const { logConsoleEvent } = require('../../../utils/serverLogger');
+const { getReportPeriod, recordAgencyFileCreated } = require('../../../services/agencyFileHistory');
 const { getReviewIntervalMonths } = require('../../../utils/reviewPeriod');
 const { shouldPauseComplexJobs } = require('../../../services/resourceMonitor');
 const {
@@ -303,7 +304,7 @@ async function startForReportExcelWorker() {
     report.generatedExcel.status = 'processing';
     await logStep('generating_excel', 'processing', 'Generando el libro Excel.');
     await processClaimedReport(report);
-    const current = await ForReport.findById(report._id).select('generatedExcel.status generatedExcel.error').lean();
+    const current = await ForReport.findById(report._id).select('generatedExcel.status generatedExcel.error generatedExcel.downloadFileName').lean();
     if (current?.generatedExcel?.status !== 'ready') {
       await ForReport.updateOne(
         { _id: report._id, revision: job.revision },
@@ -314,6 +315,14 @@ async function startForReportExcelWorker() {
       );
       throw new Error(current?.generatedExcel?.error || 'No se confirmó la generación FOR.');
     }
+    await recordAgencyFileCreated({
+      agencyId: report.agencyId,
+      userId: job.userId || report.updatedBy || report.createdBy,
+      fileCode: 'FOR',
+      fileKey: report.reportId,
+      fileName: current.generatedExcel.downloadFileName,
+      period: getReportPeriod(report),
+    });
     await logStep('file_verified', 'processing', 'Archivo y estado de generación confirmados.');
   });
   const queued = await ForReport.find({ 'generatedExcel.status': 'queued' })

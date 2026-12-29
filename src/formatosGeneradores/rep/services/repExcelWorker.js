@@ -8,6 +8,7 @@ const {
   retryTransientGoogleDriveOperation,
 } = require('../../../services/googleDriveService');
 const { logConsoleEvent } = require('../../../utils/serverLogger');
+const { getReportPeriod, recordAgencyFileCreated } = require('../../../services/agencyFileHistory');
 const { shouldPauseComplexJobs } = require('../../../services/resourceMonitor');
 const {
   enqueueGeneration,
@@ -208,7 +209,7 @@ async function startRepExcelWorker() {
     report.generatedExcel.status = 'processing';
     await logStep('generating_excel', 'processing', 'Generando el libro Excel.');
     await processClaimedReport(report);
-    const current = await RepReport.findById(report._id).select('generatedExcel.status generatedExcel.error').lean();
+    const current = await RepReport.findById(report._id).select('generatedExcel.status generatedExcel.error generatedExcel.downloadFileName').lean();
     if (current?.generatedExcel?.status !== 'ready') {
       await RepReport.updateOne(
         { _id: report._id, revision: job.revision },
@@ -219,6 +220,14 @@ async function startRepExcelWorker() {
       );
       throw new Error(current?.generatedExcel?.error || 'No se confirmó la generación REP.');
     }
+    await recordAgencyFileCreated({
+      agencyId: report.agencyId,
+      userId: job.userId || report.updatedBy || report.createdBy,
+      fileCode: 'REP',
+      fileKey: report.reportId,
+      fileName: current.generatedExcel.downloadFileName,
+      period: getReportPeriod(report),
+    });
     await enqueueRepAnxForReport(report, report.updatedBy || report.createdBy);
     await logStep('file_verified', 'processing', 'Archivo y estado de generación confirmados.');
   });

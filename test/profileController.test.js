@@ -36,7 +36,7 @@ function createUser(values = {}) {
 }
 
 test('the profile shows the account, open sessions and only what the person did', async (t) => {
-  const user = createUser({ telefono: '81 1234 5678', mutedPushTopics: ['agencias'] });
+  const user = createUser({ telefono: '81 1234 5678', mutedPushTopics: ['agencias'], color: '#0055aa' });
   const sessions = [
     { _id: new mongoose.Types.ObjectId(), device: 'Chrome en Windows', createdAt: new Date(), lastActivityAt: new Date() },
     { _id: new mongoose.Types.ObjectId(), createdAt: new Date(), lastActivityAt: new Date() },
@@ -62,9 +62,9 @@ test('the profile shows the account, open sessions and only what the person did'
   const { account, agencies, devices, activity } = res.body.data;
   assert.equal(account.telefono, '81 1234 5678');
   assert.equal(account.autenticacion, undefined);
-  assert.deepEqual(account.pushTopics, [
-    { topic: 'visitas', enabled: true }, { topic: 'agencias', enabled: false }, { topic: 'pendientes', enabled: true },
-  ]);
+  assert.deepEqual(account.perfil, { color: '#0055aa' });
+  // Los consultores no eligen temas de avisos.
+  assert.deepEqual(account.pushTopics, []);
   assert.deepEqual(agencies, { principal: 7, auxiliary: 1 });
   assert.equal(devices, 2);
   assert.deepEqual(res.body.data.sessions.map(({ device, current }) => [device, current]), [['Chrome en Windows', true], ['', false]]);
@@ -75,8 +75,8 @@ test('the profile shows the account, open sessions and only what the person did'
   assert.equal(activity[0].read, true);
 });
 
-test('each person only changes their own phone and device notices', async () => {
-  const user = createUser();
+test('each person only changes their own phone, profile and device notices', async () => {
+  const user = createUser({ rol: 'admin' });
   const update = async (body) => {
     const res = response();
     user.saved = false;
@@ -84,15 +84,16 @@ test('each person only changes their own phone and device notices', async () => 
     return res;
   };
 
-  for (const body of [{ rol: 'developer' }, { nombre: 'Otro' }, { correo: 'x@x.test' }, { color: '#000000' }, { telefono: '81', rol: 'admin' }, {}, null]) {
+  for (const body of [{ rol: 'developer' }, { nombre: 'Otro' }, { correo: 'x@x.test' }, { color: '#000000' }, { perfil: null }, { perfil: {} }, { perfil: { color: 'red' } }, { perfil: { color: '#000000', rol: 'developer' } }, { telefono: '81', rol: 'admin' }, {}, null]) {
     assert.equal((await update(body)).statusCode, 400);
     assert.equal(user.saved, false);
   }
-  assert.equal(user.rol, 'consultor');
+  assert.equal(user.rol, 'admin');
   assert.equal((await update({ telefono: 'abc' })).statusCode, 400);
-  assert.equal((await update({ mutedPushTopics: ['procesos'] })).statusCode, 400);
+  assert.equal((await update({ mutedPushTopics: ['visitas'] })).statusCode, 400);
 
-  const res = await update({ telefono: ' +52 81 1234 5678 ', mutedPushTopics: ['visitas'] });
+  const res = await update({ telefono: ' +52 81 1234 5678 ', mutedPushTopics: ['procesos'], perfil: { color: '#AA0055' } });
+  assert.deepEqual(res.body.data.perfil, { color: '#aa0055' });
   assert.equal(res.body.data.telefono, '+52 81 1234 5678');
   assert.equal(res.body.data.pushTopics[0].enabled, false);
   assert.equal(user.saved, true);

@@ -5,6 +5,7 @@ const CalendarEvent = require('../models/CalendarEvent');
 const Agency = require('../models/Agency');
 const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
 const User = require('../models/User');
+const { PROFILE_FIELDS, getUserProfile } = require('../utils/userProfile');
 const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
 const recoveryService = require('../services/recoveryService');
@@ -37,11 +38,11 @@ const POPULATES = [
     path: 'agencyId',
     select: 'nombre consultantId auxiliaryConsultantId',
     populate: [
-      { path: 'consultantId', select: 'nombre correo rol color' },
-      { path: 'auxiliaryConsultantId', select: 'nombre correo rol color' },
+      { path: 'consultantId', select: `nombre correo rol ${PROFILE_FIELDS}` },
+      { path: 'auxiliaryConsultantId', select: `nombre correo rol ${PROFILE_FIELDS}` },
     ],
   },
-  { path: 'consultantId', select: 'nombre correo rol color' },
+  { path: 'consultantId', select: `nombre correo rol ${PROFILE_FIELDS}` },
 ];
 const isAdmin = (user) => ['admin', 'developer'].includes(user.rol);
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -164,7 +165,8 @@ function serializeEvent(event) {
       name: consultant.nombre,
       email: consultant.correo,
       role: consultant.rol,
-      color: consultant.color,
+      color: getUserProfile(consultant).color,
+      perfil: getUserProfile(consultant),
     } : null,
     consultantIds,
     notes: event.notes || '',
@@ -470,7 +472,7 @@ async function getCalendarConsultants(req, res, next) {
         rol: 'consultor',
         status: 'activo',
       })
-        .select('nombre correo rol color')
+        .select(`nombre correo rol ${PROFILE_FIELDS}`)
         .sort({ nombre: 1 })
         .lean();
       return success(res, {
@@ -479,12 +481,13 @@ async function getCalendarConsultants(req, res, next) {
           name: user.nombre,
           email: user.correo,
           role: user.rol,
-          color: user.color,
+          color: getUserProfile(user).color,
+          perfil: getUserProfile(user),
         })),
       }, 'Calendar consultants fetched');
     }
     const consultants = await User.find({ rol: { $in: ['consultor', 'user'] }, status: 'activo' })
-      .select('nombre correo rol color')
+      .select(`nombre correo rol ${PROFILE_FIELDS}`)
       .sort({ nombre: 1 })
       .lean();
     return success(res, {
@@ -493,7 +496,8 @@ async function getCalendarConsultants(req, res, next) {
         name: user.nombre,
         email: user.correo,
         role: user.rol,
-        color: user.color,
+        color: getUserProfile(user).color,
+        perfil: getUserProfile(user),
       })),
     }, 'Calendar consultants fetched');
   } catch (error) {

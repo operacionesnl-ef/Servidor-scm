@@ -1,6 +1,10 @@
 const mongoose = require('mongoose');
 const User = require('../models/User');
+const { listAuthSessions } = require('../services/authSessionService');
+const { decodeCursor } = require('../services/activityFeed');
+const { VIEWS, getUsersActivity, listUserActivity } = require('../services/userActivity');
 const { success } = require('../utils/response');
+const { PROFILE_FIELDS, getUserProfile } = require('../utils/userProfile');
 
 const ALLOWED_FIELDS = new Set(['nombre', 'correo', 'telefono', 'color', 'rol', 'status']);
 const ALLOWED_ROLES = new Set(['developer', 'admin', 'user', 'consultor', 'organizador']);
@@ -80,7 +84,8 @@ const publicUser = (user) => ({
   nombre: user.nombre,
   correo: user.correo,
   telefono: user.telefono,
-  color: user.color,
+  color: getUserProfile(user).color,
+  perfil: getUserProfile(user),
   rol: user.rol,
   status: user.status,
   autenticacion: {
@@ -126,9 +131,45 @@ const isLastActiveDeveloper = async (user, nextRole, nextStatus) => {
 const getUsers = async (req, res, next) => {
   try {
     const users = await User.find()
-      .select('nombre correo telefono color rol status autenticacion.proveedor autenticacion.ultimoAcceso createdAt updatedAt')
+      .select(`nombre correo telefono ${PROFILE_FIELDS} rol status autenticacion.proveedor autenticacion.ultimoAcceso createdAt updatedAt`)
       .sort({ nombre: 1 });
-    return success(res, users, 'Users fetched');
+    const activity = await getUsersActivity(users);
+    return success(
+      res,
+      users.map((user) => ({ ...publicUser(user), actividad: activity.get(String(user._id)) })),
+      'Users fetched',
+    );
+  } catch (err) {
+    return next(err);
+  }
+};
+
+/** Lo que hizo una persona (`view=movements`) o cuándo se conectó (`view=connections`, con sus sesiones abiertas). */
+const getUserActivity = async (req, res, next) => {
+  if (!validateId(req.params.id, res)) return undefined;
+  const { view = 'movements' } = req.query;
+  const limit = req.query.limit === undefined ? 20 : Number(req.query.limit);
+  const cursor = decodeCursor(req.query.cursor);
+  if (!Object.hasOwn(VIEWS, view) || !Number.isInteger(limit) || limit < 1 || limit > 100 || !cursor) {
+    return res.status(400).json({ success: false, message: 'Invalid view, limit or cursor' });
+  }
+
+  try {
+    const user = await User.findById(req.params.id).select('correo').lean();
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    const [activity, sessions] = await Promise.all([
+      listUserActivity(user._id, { view, limit, cursor }),
+      view === 'connections' ? listAuthSessions(user) : [],
+    ]);
+    return success(res, {
+      ...activity,
+      sessions: sessions.map((session) => ({
+        id: String(session._id),
+        device: session.device || '',
+        startedAt: session.createdAt,
+        lastActivityAt: session.lastActivityAt,
+      })),
+    }, 'User activity fetched');
   } catch (err) {
     return next(err);
   }
@@ -139,8 +180,10 @@ const createUser = async (req, res, next) => {
   if (Object.keys(errors).length) return sendValidationFailure(res, errors);
 
   try {
+    const { color, ...account } = value;
     const user = await User.create({
-      ...value,
+      ...account,
+      ...(color ? { perfil: { color } } : {}),
       rol: value.rol || 'user',
       status: value.status || 'activo',
     });
@@ -174,7 +217,9 @@ const updateUser = async (req, res, next) => {
       return res.status(409).json({ success: false, message: 'At least one active developer must remain' });
     }
 
-    Object.assign(user, value);
+    const { color, ...account } = value;
+    Object.assign(user, account);
+    if (color) user.set('perfil.color', color);
     await user.save();
     req.auditSubject = user.nombre;
     return success(res, publicUser(user), 'User updated');
@@ -206,5 +251,5 @@ const deactivateUser = async (req, res, next) => {
 };
 
 module.exports = {
-  getUsers, createUser, updateUser, deactivateUser, validateUserInput,
+  getUsers, getUserActivity, createUser, updateUser, deactivateUser, validateUserInput,
 };

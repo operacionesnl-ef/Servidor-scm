@@ -23,8 +23,8 @@ La integración usa una sola cuenta de Google con acceso a las carpetas de las a
 
 ### Archivos modificados
 
-- `src/config/googleDrive.js`: scope de lectura de metadatos y compatibilidad con los nombres de refresh token usados por el servidor.
-- `src/controllers/googleDriveController.js`: solicita `drive.metadata.readonly` junto con `drive.file`.
+- `src/config/googleDrive.js`: scope `drive` para leer y actualizar los archivos existentes descubiertos por EFCORE, y compatibilidad con los nombres de refresh token usados por el servidor.
+- `src/controllers/googleDriveController.js`: solicita y valida el scope restringido `drive`.
 - `src/routes/index.js`: registra el webhook público antes del middleware general de autenticación.
 - `src/routes/googleDriveRoutes.js`: agrega rutas administrativas protegidas para Watch y sincronización.
 - `src/index.js`: inicia el worker automático al arrancar el backend.
@@ -65,10 +65,10 @@ Los eventos con `outside_watched_folders` indican que el archivo no se relacion�
 - En el `.env` del backend, establecer `DRIVE_WATCH_WEBHOOK_URL` como la URL HTTPS temporal del túnel más `/api/google-drive/watch/notifications`.
 - La URL de Quick Tunnel puede cambiar al reiniciar `cloudflared`; si cambia, actualizar el `.env`, reiniciar el backend y reinicializar Watch.
 - Usar una base MongoDB de desarrollo separada de producción.
-- El refresh token debe haberse autorizado con `drive.metadata.readonly`; si Google devuelve 403, volver a autorizar Drive y actualizar el token del backend.
-El worker valida el scope realmente concedido al refresh token al iniciar la sincronización. Si falta `drive.metadata.readonly`, el estado queda como `reauthorization_required` con instrucciones para volver a autorizar. Después de actualizar el refresh token en el entorno, reinicia el backend.
+- El refresh token debe haberse autorizado con `https://www.googleapis.com/auth/drive`; este permiso es restringido y da acceso de lectura/escritura a todo el Drive disponible para esa cuenta.
+El worker valida los scopes concedidos al refresh token al iniciar la sincronización. Si falta `drive`, el estado queda como `reauthorization_required`. Después de actualizar el refresh token en el entorno, reinicia el backend.
 La respuesta del callback muestra los scopes concedidos y entrega el token como `GOOGLE_OAUTH_REFRESH_TOKEN`. Esa variable tiene prioridad sobre `GOOGLE_DRIVE_REFRESH_TOKEN`; si ambas están configuradas, actualiza la primera.
-El panel de desarrollador incluye `Reautorizar cuenta de Drive`, que abre el consentimiento OAuth en otra ventana. El token se configura manualmente como secreto del backend; la aplicación no lo persiste en MongoDB.
+El panel de desarrollador incluye `Reautorizar cuenta de Drive`, que abre el consentimiento OAuth en otra ventana. Confirma que el callback muestre `https://www.googleapis.com/auth/drive` en `grantedScopes`. El token se configura manualmente como secreto del backend; la aplicación no lo persiste en MongoDB.
 El refresh token debe copiarse completo, sin espacios ni saltos de línea. `invalid_grant` significa que Google rechaza el token activo; se clasifica como reautorización necesaria y el panel indica las causas probables.
 
 No copiar valores secretos desde `.env` a este documento.

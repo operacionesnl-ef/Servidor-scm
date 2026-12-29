@@ -67,6 +67,7 @@ const COLLECTIONS = {
   automaticrefreshjobs: ['drive', 'cola', 'Actualizaciones automáticas por cambios en Drive'],
 
   notifications: ['sistema', 'registro', 'Avisos del centro de notificaciones'],
+  schedulednotices: ['sistema', 'registro', 'Avisos globales programados y periódicos'],
   activitylogs: ['sistema', 'registro', 'Acciones de los usuarios y respaldos de lo eliminado'],
   serverevents: ['sistema', 'registro', 'Eventos del servidor'],
 };

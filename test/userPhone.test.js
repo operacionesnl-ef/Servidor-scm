@@ -155,15 +155,15 @@ test('user updates can clear an existing phone number', async () => {
 test('user updates persist a validated consultant color', async () => {
   const originalFindById = User.findById;
   const userId = '507f1f77bcf86cd799439011';
-  const user = {
+  const user = new User({
     _id: userId,
     nombre: 'Ana',
     correo: 'ana@example.com',
     rol: 'consultor',
     status: 'activo',
     autenticacion: { proveedor: 'local' },
-    async save() {},
-  };
+  });
+  user.save = async () => {};
   User.findById = async () => user;
 
   try {
@@ -175,8 +175,9 @@ test('user updates persist a validated consultant color', async () => {
     }, response, (error) => { throw error; });
 
     assert.equal(response.statusCode, 200);
-    assert.equal(user.color, '#abcdef');
+    assert.equal(user.perfil.color, '#abcdef');
     assert.equal(response.body.data.color, '#abcdef');
+    assert.deepEqual(response.body.data.perfil, { color: '#abcdef' });
 
     const invalidResponse = createResponse();
     await updateUser({

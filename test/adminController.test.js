@@ -70,10 +70,11 @@ test('dashboard summarizes agency totals and mail for the selected period', asyn
       populate() { return query; },
       lean: async () => [{
         _id: 'activity-1',
-        actorId: { nombre: 'Consultora Uno' },
+        actorId: { _id: 'consultant-1', nombre: 'Consultora Uno', perfil: { color: '#0055aa' } },
         actorName: 'Consultora Uno',
-        summary: 'Marcó una visita como realizada',
-        agencyId: { nombre: 'Agencia Norte' },
+        action: 'monthly_visit_completed',
+        summary: 'Visita mensual marcada como realizada',
+        agencyId: { _id: 'agency-1', nombre: 'Agencia Norte' },
         createdAt: new Date('2026-10-10T18:00:00.000Z'),
       }],
     };
@@ -92,13 +93,13 @@ test('dashboard summarizes agency totals and mail for the selected period', asyn
     assert.equal(response.body.mail.failed, 1);
     assert.equal(response.body.integrityVerification, undefined);
     assert.equal(response.body.agencies.missingEmailList, undefined);
-    assert.deepEqual(response.body.recentConsultantActivity, [{
-      id: 'activity-1',
-      consultant: 'Consultora Uno',
-      action: 'Marcó una visita como realizada',
-      agency: 'Agencia Norte',
-      at: new Date('2026-10-10T18:00:00.000Z'),
-    }]);
+    const [activity, ...others] = response.body.recentConsultantActivity;
+    assert.equal(others.length, 0);
+    assert.equal(activity.title, 'Consultora Uno realizó la visita a Agencia Norte');
+    assert.equal(activity.actorPerfil.color, '#0055aa');
+    assert.equal(activity.actionUrl, '/agencias/agency-1?tab=inspections');
+    assert.equal(activity.read, true);
+    assert.deepEqual(activity.createdAt, new Date('2026-10-10T18:00:00.000Z'));
     assert.deepEqual(mailFilter.$or[0], { year: 2026, month: 10 });
     assert.deepEqual(mailFilter.$or[1], {
       year: { $exists: false },

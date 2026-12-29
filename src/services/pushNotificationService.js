@@ -3,6 +3,7 @@
 const webpush = require('web-push');
 const Subscription = require('../models/Subscription');
 const User = require('../models/User');
+const { getRecipientFilter } = require('../utils/notificationAudience');
 const { getNotificationInfo } = require('../utils/notificationCatalog');
 
 const PUSH_TIMEOUT_MS = 15 * 1000;
@@ -66,11 +67,9 @@ async function sendPushToUser(userId, notification) {
   return deliverPush(subscriptions, notification);
 }
 
-async function sendPushToAudience(audience, notification) {
-  const userFilter = { status: 'activo' };
-  if (audience === 'admin') userFilter.rol = { $in: ['admin', 'developer'] };
-
-  const users = await User.find(userFilter).select('_id').lean();
+/** `target`: { audience, targetRoles, targetUserIds }, como en Notification. */
+async function sendPushToAudience(target, notification) {
+  const users = await User.find(getRecipientFilter(target)).select('_id').lean();
   if (!users.length) return { total: 0, sent: 0 };
 
   const subscriptions = await Subscription.find({

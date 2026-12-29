@@ -474,6 +474,7 @@ async function saveRpBitacoraMonth({
     let metadata;
     let workbook;
     let replacedFileId = null;
+    let createdFile = false;
     try {
       const loaded = await loadDriveWorkbook(drive, annualWorkbook);
       metadata = loaded.metadata;
@@ -500,6 +501,7 @@ async function saveRpBitacoraMonth({
       annualWorkbook = replacement.workbookRecord;
       metadata = replacement.metadata;
       workbook = replacement.workbook;
+      createdFile = replacement.isNew;
     }
     const lastSave = {
       version: annualWorkbook.driveVersion,
@@ -557,6 +559,7 @@ async function saveRpBitacoraMonth({
     });
     return {
       success: true,
+      createdFile,
       fileId: annualWorkbook.fileId,
       driveVersion: bitacora.drive.version,
       lastSyncAt: bitacora.drive.modifiedTime,

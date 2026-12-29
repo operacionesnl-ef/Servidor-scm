@@ -20,6 +20,8 @@ const { getInspectionVisitEmailKey } = require('../utils/inspectionVisitEmail');
 const { hasLinkedDriveFile, resolvePrincipalFile } = require('../utils/monthlyFileSources');
 
 const CODE_TO_KEY = { ANX: 'archivo1', FOR: 'archivo2', REP: 'archivo3', REV: 'archivo4' };
+// ANX es opcional para todas las agencias, lo tenga marcado o no la plantilla.
+const ALWAYS_OPTIONAL_CODES = ['ANX'];
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REQUIRED_GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 const REQUIRED_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -38,7 +40,7 @@ function isValidOptionalAttachment(file, year, month) {
 }
 
 function resolveAgencyAttachments(agency, template, year, month) {
-  const optionalCodes = new Set(template.archivosOpcionales || []);
+  const optionalCodes = new Set([...ALWAYS_OPTIONAL_CODES, ...(template.archivosOpcionales || [])]);
   const attachments = [];
 
   for (const code of template.archivosIndividuales || []) {

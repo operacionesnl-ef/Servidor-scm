@@ -9,6 +9,7 @@ const {
   retryTransientGoogleDriveOperation,
 } = require('../../../services/googleDriveService');
 const { logConsoleEvent } = require('../../../utils/serverLogger');
+const { getReportPeriod, recordAgencyFileCreated } = require('../../../services/agencyFileHistory');
 const { getReviewIntervalMonths } = require('../../../utils/reviewPeriod');
 const { shouldPauseComplexJobs } = require('../../../services/resourceMonitor');
 const {
@@ -281,7 +282,7 @@ async function startRepAnxWorker() {
     anx.archivoGenerado.estado = 'processing';
     await logStep('generating_powerpoint', 'processing', 'Generando la presentación PowerPoint.');
     await processClaimedAnx(anx);
-    const current = await ANX.findById(anx._id).select('archivoGenerado.estado archivoGenerado.error').lean();
+    const current = await ANX.findById(anx._id).select('archivoGenerado.estado archivoGenerado.error archivoGenerado.nombre').lean();
     if (current?.archivoGenerado?.estado !== 'ready') {
       await ANX.updateOne(
         { _id: anx._id, 'archivoGenerado.revision': job.revision },
@@ -291,6 +292,19 @@ async function startRepAnxWorker() {
         } },
       );
       throw new Error(current?.archivoGenerado?.error || 'No se confirmó la generación ANX.');
+    }
+    const report = await RepReport.findOne({ reportId: anx.reporteId })
+      .select('agencyId generalData.inspectionDate createdBy updatedBy')
+      .lean();
+    if (report) {
+      await recordAgencyFileCreated({
+        agencyId: report.agencyId,
+        userId: job.userId || report.updatedBy || report.createdBy,
+        fileCode: 'ANX',
+        fileKey: anx.reporteId,
+        fileName: current.archivoGenerado.nombre,
+        period: getReportPeriod(report),
+      });
     }
     await logStep('file_verified', 'processing', 'Archivo y estado de generación confirmados.');
   });

@@ -6,9 +6,10 @@ const { listAuthSessions, revokeOtherAuthSessions } = require('../services/authS
 const { getOwnActivity } = require('../services/teamActivity');
 const { getPushTopics } = require('../utils/notificationCatalog');
 const { success } = require('../utils/response');
+const { getUserProfile } = require('../utils/userProfile');
 const { validateUserInput } = require('./userController');
 
-const EDITABLE_FIELDS = ['telefono', 'mutedPushTopics'];
+const EDITABLE_FIELDS = ['telefono', 'perfil', 'mutedPushTopics'];
 const ACTIVITY_ITEMS = 6;
 
 function serializeAccount(user) {
@@ -17,7 +18,7 @@ function serializeAccount(user) {
     nombre: user.nombre,
     correo: user.correo,
     telefono: user.telefono || '',
-    color: user.color,
+    perfil: getUserProfile(user),
     rol: user.rol,
     createdAt: user.createdAt,
     lastAccessAt: user.autenticacion?.ultimoAcceso,
@@ -62,12 +63,12 @@ async function getProfile(req, res, next) {
   }
 }
 
-/** Cada quien cambia solo su teléfono y sus avisos; nombre, correo, rol y color siguen en Control de usuarios. */
+/** Cada quien cambia solo su teléfono, su perfil visible y sus avisos; nombre, correo y rol siguen en Control de usuarios. */
 async function updateProfile(req, res, next) {
   const { user, body } = req;
   const fields = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
   if (!fields.length || fields.some((field) => !EDITABLE_FIELDS.includes(field))) {
-    return res.status(400).json({ success: false, message: 'Solo puedes cambiar tu teléfono y tus avisos.' });
+    return res.status(400).json({ success: false, message: 'Solo puedes cambiar tu teléfono, tu color y tus avisos.' });
   }
   if (fields.includes('telefono')) {
     const { errors, value } = validateUserInput({ telefono: body.telefono }, true);
@@ -75,6 +76,16 @@ async function updateProfile(req, res, next) {
       return res.status(400).json({ success: false, message: 'Escribe un teléfono válido, de 7 a 15 dígitos.' });
     }
     user.telefono = value.telefono;
+  }
+  if (fields.includes('perfil')) {
+    const { perfil } = body;
+    const isValid = perfil && typeof perfil === 'object' && !Array.isArray(perfil)
+      && Object.keys(perfil).join() === 'color';
+    const { errors, value } = validateUserInput({ color: perfil?.color }, true);
+    if (!isValid || errors.color || !value.color) {
+      return res.status(400).json({ success: false, message: 'Elige un color válido.' });
+    }
+    user.set('perfil.color', value.color);
   }
   if (fields.includes('mutedPushTopics')) {
     const topics = getPushTopics(user);

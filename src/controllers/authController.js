@@ -1,6 +1,7 @@
 const { OAuth2Client } = require('google-auth-library');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { getUserProfile } = require('../utils/userProfile');
 const { logServerEvent } = require('../utils/serverLogger');
 const {
   createAuthSession,
@@ -12,6 +13,19 @@ const {
 } = require('../services/authSessionService');
 
 const googleClient = new OAuth2Client();
+
+/** Lo que la aplicación sabe de quien inició sesión. */
+function serializeSessionUser(user) {
+  return {
+    _id: user._id,
+    nombre: user.nombre,
+    correo: user.correo,
+    rol: user.rol,
+    status: user.status,
+    perfil: getUserProfile(user),
+    canEditForReports: user.canEditForReports === true,
+  };
+}
 
 async function updateGoogleLoginMetadata(user) {
   const result = await User.updateOne(
@@ -51,14 +65,7 @@ async function completeGoogleLogin(payload, req, res, next) {
 
     res.set('Cache-Control', 'no-store, private');
     return res.json({
-      user: {
-        _id: user._id,
-        nombre: user.nombre,
-        correo: user.correo,
-        rol: user.rol,
-        status: user.status,
-        canEditForReports: user.canEditForReports === true,
-      },
+      user: serializeSessionUser(user),
       token,
     });
   } catch (err) {
@@ -88,14 +95,7 @@ async function completeGoogleWebLogin(payload, req, res, next) {
     req.user = user;
 
     return res.json({
-      user: {
-        _id: user._id,
-        nombre: user.nombre,
-        correo: user.correo,
-        rol: user.rol,
-        status: user.status,
-        canEditForReports: user.canEditForReports === true,
-      },
+      user: serializeSessionUser(user),
     });
   } catch (error) {
     return next(error);
@@ -157,14 +157,7 @@ const googleSessionLogin = async (req, res, next) => {
 const getCurrentSession = (req, res) => {
   res.set('Cache-Control', 'no-store, private');
   return res.json({
-    user: {
-      _id: req.user._id,
-      nombre: req.user.nombre,
-      correo: req.user.correo,
-      rol: req.user.rol,
-      status: req.user.status,
-      canEditForReports: req.user.canEditForReports === true,
-    },
+    user: serializeSessionUser(req.user),
   });
 };
 

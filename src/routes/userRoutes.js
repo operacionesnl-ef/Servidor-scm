@@ -4,6 +4,7 @@ const requireAuth = require('../middlewares/requireAuth');
 const requireDeveloper = require('../middlewares/requireDeveloper');
 const {
 	getUsers,
+	getUserActivity,
 	createUser,
 	updateUser,
 	deactivateUser,
@@ -11,6 +12,7 @@ const {
 
 router.use(requireAuth, requireDeveloper);
 router.get('/', getUsers);
+router.get('/:id/activity', getUserActivity);
 router.post('/', createUser);
 router.put('/:id', updateUser);
 router.patch('/:id', updateUser);

@@ -9,9 +9,11 @@ const {
   GROUPED_TYPES,
   getBaseType,
   getNotificationInfo,
+  isTopicMuted,
   listNames,
 } = require('../utils/notificationCatalog');
 const { getDaytime } = require('../utils/pushSchedule');
+const { trackWorkerRun } = require('../utils/workerStatus');
 
 const POLL_MS = 15 * 1000;
 // Si el proceso muere a mitad de un envío, otro lo retoma pasado este tiempo.
@@ -48,7 +50,8 @@ function buildSinglePush(notification, now) {
   const { eventAt, notificationType: type } = notification;
   const isReminder = /^(visit_reminder|calendar_reminder)/.test(type) && eventAt;
   return {
-    id: String(notification._id),
+    // Lo momentáneo se borra solo: al abrirlo no hay nada que marcar como leído.
+    ...(getNotificationInfo(type).momentary ? {} : { id: String(notification._id) }),
     title: notification.title,
     body: notification.message,
     url: notification.actionUrl,
@@ -225,18 +228,17 @@ async function deliverToUser(userId, now) {
   if (!batch.length) return 0;
   const claimed = await claimBatch(batch, now);
   if (!claimed.length) return 0;
-  const user = await User.findOne({ _id: userId, status: 'activo' }).select('mutedPushTopics').lean();
+  const user = await User.findOne({ _id: userId, status: 'activo' }).select('rol mutedPushTopics').lean();
   if (!user) {
     await finish(claimed, 'skipped', { reason: 'inactive_user' });
     return 0;
   }
 
-  const mutedTopics = new Set(user.mutedPushTopics);
   const newestIdByThread = await getNewestIdByThread(userId, claimed);
   const ready = [];
   const skipped = new Map();
   for (const notification of claimed) {
-    const isMuted = mutedTopics.has(getNotificationInfo(notification.notificationType).topic);
+    const isMuted = isTopicMuted(user, getNotificationInfo(notification.notificationType).topic);
     const reason = isMuted ? 'muted' : getSkipReason(notification, userId, newestIdByThread, now);
     if (reason) skipped.set(reason, [...(skipped.get(reason) || []), notification]);
     else ready.push(notification);
@@ -268,7 +270,7 @@ function runDelivery() {
     runAgain = true;
     return running;
   }
-  running = deliverDuePushes()
+  running = trackWorkerRun('push_delivery', () => deliverDuePushes())
     .catch((error) => { console.error('[Push] No se pudo revisar la cola de avisos:', error.message); })
     .finally(() => {
       running = null;

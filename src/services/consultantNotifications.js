@@ -7,6 +7,9 @@ const { getAgencyConsultants } = require('../utils/agencyConsultants');
 const { logServerEvent } = require('../utils/serverLogger');
 const { getNotificationInfo } = require('../utils/notificationCatalog');
 
+// Alcanza para los reintentos del push (1, 5 y 15 minutos); después el aviso se borra solo.
+const MOMENTARY_RETENTION_MS = 30 * 60 * 1000;
+
 /** Las fechas terminan en "a.m.": se evita el doble punto al cerrar la frase. */
 function cleanText(text, maxLength) {
   return text.replace(/([ap]\.\s?m\.)\./g, '$1').slice(0, maxLength);
@@ -55,6 +58,7 @@ async function createConsultantNotification({
           ...(info.push
             ? { push: { status: 'pending', attempts: 0, dueAt: new Date(Date.now() + delayMs) } }
             : {}),
+          ...(info.momentary ? { expiresAt: new Date(Date.now() + MOMENTARY_RETENTION_MS) } : {}),
           idempotencyKey,
           createdBy: actor?._id || consultantId,
         },

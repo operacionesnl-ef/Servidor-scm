@@ -30,6 +30,7 @@ const { startResourceMonitor } = require('./services/resourceMonitor');
 const { requestMetricsMiddleware } = require('./services/requestMetrics');
 const { allowedOrigins } = require('./config/security');
 const { startNotificationDelivery } = require('./services/notificationDelivery');
+const { startAnnouncementScheduler } = require('./services/announcements');
 const pushRoutes = require('./routes/pushRoutes');
 
 const app = express();
@@ -112,6 +113,7 @@ connectDB().then(async () => {
   await startDc3Worker();
   startActivityLogCleanupWorker();
   startCalendarReminderWorker();
+  startAnnouncementScheduler();
   // Sin claves VAPID ningún envío puede salir: los avisos quedan solo en el centro.
   if (vapidKeys.publicKey && vapidKeys.privateKey) startNotificationDelivery();
 

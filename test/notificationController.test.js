@@ -22,9 +22,9 @@ const {
   hideNotificationFromQuickView,
   markAllNotificationsRead,
   markNotificationRead,
-  publishGlobalNotification,
   streamNotificationEvents,
 } = require('../src/controllers/notificationController');
+const { publishGlobalNotification } = require('../src/controllers/announcementController');
 const { getMexicoPeriod } = require('../src/utils/notificationUtils');
 const { publishNotificationChange } = require('../src/services/notificationEvents');
 
@@ -83,7 +83,10 @@ test('notification feed limits process visibility to the authenticated user', as
     assert.deepEqual(refreshFilter.owner, userId);
     assert.deepEqual(mailFilter.owner, userId);
     assert.equal(notificationFilter.$or[0].audience, 'all');
-    assert.deepEqual(notificationFilter.$or[1], { audience: 'personal', recipientUserId: userId });
+    assert.equal(notificationFilter.$or[1].audience, 'targeted');
+    assert.deepEqual(notificationFilter.$or[1].$or, [{ targetRoles: 'user' }, { targetUserIds: userId }]);
+    assert.ok(notificationFilter.$or[1].visibleUntil.$not.$lte, 'withdrawn notices are left out');
+    assert.deepEqual(notificationFilter.$or[2], { audience: 'personal', recipientUserId: userId });
     assert.equal(res.body.unreadCount, 0);
     const expectedPeriod = getMexicoPeriod(new Date());
     assert.deepEqual(
@@ -133,7 +136,7 @@ test('notification feed exposes administrative process queries only to admin rol
 
     assert.equal(Object.hasOwn(refreshFilter, 'owner'), false);
     assert.deepEqual(notificationFilter.$or[0].audience, { $in: ['all', 'admin'] });
-    assert.deepEqual(notificationFilter.$or[1], { audience: 'personal', recipientUserId: 'admin-id' });
+    assert.deepEqual(notificationFilter.$or[2], { audience: 'personal', recipientUserId: 'admin-id' });
   } finally {
     Agency.find = originalMethods.agencyFind;
     AgencyMonthlyFiles.find = originalMethods.monthlyFilesFind;
@@ -235,7 +238,7 @@ test('marking a personal notice read is scoped to its recipient', async () => {
       params: { id: String(notificationId) },
       user: { _id: userId, rol: 'consultor' },
     }, res, (error) => { throw error; });
-    assert.deepEqual(updateFilter.$or[1], { audience: 'personal', recipientUserId: userId });
+    assert.deepEqual(updateFilter.$or[2], { audience: 'personal', recipientUserId: userId });
     assert.equal(res.statusCode, 200);
   } finally {
     Notification.findOneAndUpdate = originalFindOneAndUpdate;
@@ -368,15 +371,20 @@ test('the bell counts everything unread and summarizes the pending groups', asyn
   };
   const notice = (title, createdAt, values = {}) => ({
     _id: new mongoose.Types.ObjectId(), title, message: 'Detalle', audience: 'personal', recipientUserId: user._id,
-    notificationType: 'visit_reminder', severity: 'high', readBy: [], createdAt: new Date(createdAt), ...values,
+    notificationType: 'process_completed', severity: 'high', readBy: [], createdAt: new Date(createdAt), ...values,
   });
   let filter;
+  let momentsFilter;
   t.mock.method(Agency, 'find', () => listQuery([{ _id: new mongoose.Types.ObjectId(), nombre: 'Norte', status: 'activa' }]));
   t.mock.method(AgencyMonthlyFiles, 'find', () => listQuery([]));
   t.mock.method(AgencyMonthlyInspection, 'find', () => listQuery([]));
   t.mock.method(AgencyRefreshJob, 'find', () => listQuery([]));
   t.mock.method(MailJob, 'find', () => listQuery([]));
   t.mock.method(Notification, 'find', (value) => {
+    if (value.notificationType.$in) {
+      momentsFilter = value;
+      return listQuery([notice('Visita en 10 minutos: Norte', new Date(), { notificationType: 'visit_reminder' })]);
+    }
     filter = value;
     return listQuery([
       notice('anterior', '2026-12-19T00:00:00Z'),
@@ -395,6 +403,11 @@ test('the bell counts everything unread and summarizes the pending groups', asyn
   assert.equal(res.body.pending[0].itemCount, 1);
   assert.equal(res.body.pending[0].relatedItems, undefined);
   assert.equal(res.body.unreadCount, 3);
+  // Los recordatorios con cuenta regresiva van aparte: ni en la lista ni en el contador.
+  assert.deepEqual(res.body.moments.map(({ title }) => title), ['Visita en 10 minutos: Norte']);
+  assert.ok(filter.notificationType.$nin.includes('visit_reminder_auxiliary'));
+  assert.equal(momentsFilter.recipientUserId, user._id);
+  assert.ok(Date.now() - momentsFilter.createdAt.$gte.getTime() < 2 * 60 * 1000);
   // Los avisos generales anteriores a su alta no le aparecen de golpe.
   assert.deepEqual(filter.$or[0].createdAt, { $gte: user.createdAt });
 });
@@ -409,7 +422,9 @@ test('marking everything as read only changes the authenticated user', async (t)
   await markAllNotificationsRead({ user }, res, assert.fail);
   assert.equal(res.body.updated, 4);
   assert.deepEqual(updateMany.mock.calls[0].arguments[0].$or, [
-    { audience: 'all' }, { audience: 'personal', recipientUserId: 'u1' },
+    { audience: 'all' },
+    { audience: 'targeted', $or: [{ targetRoles: 'consultor' }, { targetUserIds: 'u1' }] },
+    { audience: 'personal', recipientUserId: 'u1' },
   ]);
   const { year, month } = getMexicoPeriod(new Date());
   const period = `${year}-${String(month).padStart(2, '0')}`;
@@ -451,7 +466,7 @@ test('administrators see what others did, can read it and it stops counting', as
   const [item] = panel.items;
   assert.deepEqual(historyFilter.actorId, { $ne: admin._id });
   assert.equal(item.title, 'Carlos Ruiz realizó la visita a Norte');
-  assert.equal(item.actorColor, '#123456');
+  assert.equal(item.actorPerfil.color, '#123456');
   assert.equal(item.actionUrl, `/agencias/${agencyId}?tab=inspections`);
   assert.equal(panel.unreadCount, 1);
 
@@ -573,7 +588,8 @@ test('marking a grouped pending notification as read uses its stable group key',
   }
 });
 
-test('global announcement endpoint validates and persists developer notices', async () => {
+test('global announcement endpoint validates and persists developer notices', async (t) => {
+  t.mock.method(Notification, 'updateOne', async () => ({ modifiedCount: 1 }));
   const originalCreate = Notification.create;
   const originalUserFind = User.find;
   const originalSubscriptionFind = Subscription.find;

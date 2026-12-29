@@ -5,6 +5,7 @@ const ActivityLog = require('../models/ActivityLog');
 const Agency = require('../models/Agency');
 const AgencyHistory = require('../models/AgencyHistory');
 const User = require('../models/User');
+const { PROFILE_FIELDS, getUserProfile } = require('../utils/userProfile');
 const { getMexicoDay, DAY_MS } = require('../utils/pushSchedule');
 const { formatVisitDate, listNames } = require('../utils/notificationCatalog');
 
@@ -67,6 +68,17 @@ const HISTORY_ACTIONS = {
   record_restored: () => ({ topic: agencies, icon: 'building-pen', action: 'recuperó un registro de', grouped: ['recuperó registros de', agencies] }),
 };
 
+/** Lo que no se anuncia al equipo, pero sí cuenta como trabajo del consultor en el dashboard. */
+const CONSULTANT_ACTIONS = {
+  agency_file_created: ({ fileCode }) => ({
+    topic: 'archivos',
+    icon: 'file-check',
+    action: `creó ${{ RP: 'la Bitácora RP', RME: 'la Bitácora RME' }[fileCode] || `el archivo ${fileCode}`} de`,
+    tab: 'files',
+  }),
+  agency_personalization_updated: () => ({ topic: agencies, icon: 'building-pen', action: 'cambió las etiquetas o preferencias de' }),
+};
+
 const TOPIC_ACTION_LABELS = {
   visitas: 'Ver visita', agencias: 'Ver agencia', archivos: 'Ver archivos', reportes: 'Ver agencia',
 };
@@ -82,8 +94,8 @@ const MOVEMENT_MODULES = {
 // Guardados parciales, fotos y documentos: un reporte en captura dejaría decenas al día.
 const HIDDEN_MOVEMENT = /^(Editó un reporte|Generó un documento|Subió una foto|Quitó una foto|Actualizó su perfil|Trabajó en el flyer|Reintentó)/;
 
-function describeHistory({ action, details, summary }) {
-  const describe = HISTORY_ACTIONS[action];
+function describeHistory({ action, details, summary }, actions = HISTORY_ACTIONS) {
+  const describe = actions[action];
   if (!describe) return null;
   const { tab, ...info } = describe(details || {});
   const target = tab || (info.topic === visits ? 'inspections' : '');
@@ -119,7 +131,7 @@ function describeMovement({ modulo, descripcion = '', accion = '', detalle, agen
   };
 }
 
-function toItem(record, info, { actor, agencyName, readIds, readSince }) {
+function toItem(record, info, { actor, actorPerfil, agencyName, readIds, readSince }) {
   const id = `activity:${record._id}`;
   const createdAt = record.createdAt || record.fecha;
   const agencyId = record.agencyId ? String(record.agencyId) : '';
@@ -139,7 +151,7 @@ function toItem(record, info, { actor, agencyName, readIds, readSince }) {
     summary: info.detail || '',
     actorId: String(actor._id),
     actorName: actor.nombre,
-    actorColor: actor.color,
+    ...(actorPerfil ? { actorPerfil } : {}),
     action: info.action,
     subject,
     detail: info.detail || '',
@@ -206,10 +218,13 @@ function buildTeamActivity({
     ));
 
   for (const { record, actorId, info } of records) {
-    const actor = people.get(String(actorId)) || { _id: actorId, nombre: record.actorName || record.usuarioNombre };
+    const person = people.get(String(actorId));
+    const actor = person || { _id: actorId, nombre: record.actorName || record.usuarioNombre };
     if (!actor.nombre) continue;
     const agencyName = record.details?.name || agencyNames.get(String(record.agencyId)) || '';
-    const item = toItem(record, info, { actor, agencyName, readIds, readSince });
+    const item = toItem(record, info, {
+      actor, actorPerfil: person && getUserProfile(person), agencyName, readIds, readSince,
+    });
     const key = `${item.actorId}|${info.action}|${getMexicoDay(item.createdAt)}`;
     const repeatedKey = `${key}|${item.agencyId || ''}|${item.subject || ''}`;
     if (seen.has(repeatedKey)) continue;
@@ -253,7 +268,7 @@ async function getActivity(actor, now) {
   const [people, agencyList] = await Promise.all([
     User.find({
       _id: { $in: [...new Set([...history.map(({ actorId }) => String(actorId)), ...movements.map(({ usuario }) => String(usuario))])] },
-    }).select('nombre color').lean(),
+    }).select(`nombre ${PROFILE_FIELDS}`).lean(),
     Agency.find({
       _id: { $in: [...new Set([...history, ...movements].map(({ agencyId }) => agencyId && String(agencyId)).filter(Boolean))] },
     }).select('nombre').lean(),
@@ -287,4 +302,25 @@ async function getOwnActivity(user, limit, now = new Date()) {
   return buildTeamActivity({ ...activity, readSince: Infinity }).slice(0, limit);
 }
 
-module.exports = { buildTeamActivity, getOwnActivity, getTeamActivity };
+/**
+ * Entradas de AgencyHistory, con `actorId` y `agencyId` ya poblados, en el mismo formato que los avisos.
+ * Una por entrada y sin agrupar; una acción desconocida se muestra con su resumen.
+ */
+function buildConsultantActivity(entries) {
+  return entries.flatMap((entry) => {
+    const { actorId: person, agencyId: agency } = entry;
+    const actor = { _id: person?._id || '', nombre: person?.nombre || entry.actorName };
+    if (!actor.nombre) return [];
+    const info = describeHistory(entry, { ...HISTORY_ACTIONS, ...CONSULTANT_ACTIONS })
+      || { topic: agencies, icon: 'building-pen', action: 'hizo un cambio en', detail: entry.summary };
+    return [toItem({ ...entry, agencyId: agency?._id }, info, {
+      actor,
+      actorPerfil: person && getUserProfile(person),
+      agencyName: agency?.nombre || entry.details?.name || '',
+      readIds: new Set(),
+      readSince: Infinity,
+    })];
+  });
+}
+
+module.exports = { buildConsultantActivity, buildTeamActivity, getOwnActivity, getTeamActivity };
