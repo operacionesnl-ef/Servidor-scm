@@ -103,6 +103,29 @@ test('each person only changes their own phone, profile and device notices', asy
   assert.equal((await update({ telefono: '8112345678' })).statusCode, 409);
 });
 
+test('a gradient background is validated, kept next to the color and removable', async () => {
+  const user = createUser();
+  const update = async (perfil) => {
+    const res = response();
+    await updateProfile({ user, body: { perfil } }, res, assert.fail);
+    return res;
+  };
+  const color = '#c2410c';
+  const fondo = { tipo: 'gradiente', colores: ['#C2410C', '#be185d'], angulo: 135 };
+  const saved = { ...fondo, colores: ['#c2410c', '#be185d'] };
+
+  for (const invalid of [
+    'url(x)', {}, { ...fondo, tipo: 'css' }, { ...fondo, colores: ['#c2410c'] }, { ...fondo, colores: ['#c2410c', 'red'] },
+    { ...fondo, colores: Array(5).fill('#c2410c') }, { ...fondo, angulo: 400 }, { ...fondo, angulo: '135' },
+  ]) assert.equal((await update({ color, fondo: invalid })).statusCode, 400);
+  assert.equal(user.perfil.fondo, undefined);
+
+  assert.deepEqual((await update({ color, fondo })).body.data.perfil, { color, fondo: saved });
+  assert.equal(user.validateSync(), undefined);
+  assert.deepEqual((await update({ color: '#000000' })).body.data.perfil, { color: '#000000', fondo: saved });
+  assert.deepEqual((await update({ color, fondo: null })).body.data.perfil, { color });
+});
+
 test('closing the other sessions keeps the current one', async (t) => {
   const user = createUser();
   const remove = t.mock.method(AuthSession, 'deleteMany', async () => ({ deletedCount: 3 }));

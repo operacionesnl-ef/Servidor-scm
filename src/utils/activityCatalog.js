@@ -32,6 +32,8 @@ const RULES = [
   ['POST', /^\/admin\/medio-ambiente\/sondeos/, 'medio_ambiente', 'Inició un sondeo de medio ambiente'],
   ['POST', /^\/admin\/medio-ambiente\/excel/, 'medio_ambiente', 'Generó el control de medio ambiente'],
 
+  ['POST', /^\/admin\/carpeta-erick/, 'archivos', 'Generó la Carpeta Erick'],
+
   ['PUT', /^\/agencies\/search-period/, 'agencias', 'Cambió el período compartido de archivos'],
   ['POST', /^\/agencies\/tags/, 'agencias', 'Creó una etiqueta'],
   ['PATCH', /^\/agencies\/tags\//, 'agencias', 'Editó una etiqueta'],
@@ -107,6 +109,7 @@ const MODULE_BY_PREFIX = [
   [/^\/auth/, 'sesiones'],
   [/^\/admin\/documentos/, 'documentos'],
   [/^\/admin\/medio-ambiente/, 'medio_ambiente'],
+  [/^\/admin\/carpeta-erick/, 'archivos'],
   [/^\/admin/, 'administracion'],
   [/^\/agencies/, 'agencias'],
   [/^\/calendar/, 'visitas'],

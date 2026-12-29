@@ -10,6 +10,7 @@ const AgencyMonthlyFiles = require('../src/models/AgencyMonthlyFiles');
 const AgencyMonthlyInspection = require('../src/models/AgencyMonthlyInspection');
 const AgencyRefreshJob = require('../src/models/AgencyRefreshJob');
 const CalendarEvent = require('../src/models/CalendarEvent');
+const ErickFolderJob = require('../src/models/ErickFolderJob');
 const MailJob = require('../src/models/MailJob');
 const Notification = require('../src/models/Notification');
 const Subscription = require('../src/models/Subscription');
@@ -55,6 +56,7 @@ test('notification feed limits process visibility to the authenticated user', as
     notificationFind: Notification.find,
     refreshFind: AgencyRefreshJob.find,
     mailFind: MailJob.find,
+    erickFind: ErickFolderJob.find,
   };
   let refreshFilter;
   let mailFilter;
@@ -71,6 +73,7 @@ test('notification feed limits process visibility to the authenticated user', as
     refreshFilter = filter;
     return listQuery([]);
   };
+  ErickFolderJob.find = () => listQuery([]);
   MailJob.find = (filter) => {
     mailFilter = filter;
     return listQuery([]);
@@ -100,6 +103,7 @@ test('notification feed limits process visibility to the authenticated user', as
     Notification.find = originalMethods.notificationFind;
     AgencyRefreshJob.find = originalMethods.refreshFind;
     MailJob.find = originalMethods.mailFind;
+    ErickFolderJob.find = originalMethods.erickFind;
   }
 });
 
@@ -113,6 +117,7 @@ test('notification feed exposes administrative process queries only to admin rol
     notificationFind: Notification.find,
     refreshFind: AgencyRefreshJob.find,
     mailFind: MailJob.find,
+    erickFind: ErickFolderJob.find,
   };
   let refreshFilter;
   let notificationFilter;
@@ -129,6 +134,7 @@ test('notification feed exposes administrative process queries only to admin rol
     return listQuery([]);
   };
   MailJob.find = () => listQuery([]);
+  ErickFolderJob.find = () => listQuery([]);
 
   try {
     const res = response();
@@ -144,6 +150,7 @@ test('notification feed exposes administrative process queries only to admin rol
     Notification.find = originalMethods.notificationFind;
     AgencyRefreshJob.find = originalMethods.refreshFind;
     MailJob.find = originalMethods.mailFind;
+    ErickFolderJob.find = originalMethods.erickFind;
   }
 });
 
@@ -161,6 +168,7 @@ test('consultant feed includes only personal notices addressed to the authentica
     notificationFind: Notification.find,
     refreshFind: AgencyRefreshJob.find,
     mailFind: MailJob.find,
+    erickFind: ErickFolderJob.find,
   };
   const notices = [
     {
@@ -199,6 +207,7 @@ test('consultant feed includes only personal notices addressed to the authentica
   Notification.find = () => listQuery(notices);
   AgencyRefreshJob.find = () => listQuery([]);
   MailJob.find = () => listQuery([]);
+  ErickFolderJob.find = () => listQuery([]);
 
   try {
     const res = response();
@@ -220,6 +229,7 @@ test('consultant feed includes only personal notices addressed to the authentica
     Notification.find = originalMethods.notificationFind;
     AgencyRefreshJob.find = originalMethods.refreshFind;
     MailJob.find = originalMethods.mailFind;
+    ErickFolderJob.find = originalMethods.erickFind;
   }
 });
 
@@ -253,6 +263,7 @@ test('quick notification feed includes every unread item and only three visible 
     notificationFind: Notification.find,
     refreshFind: AgencyRefreshJob.find,
     mailFind: MailJob.find,
+    erickFind: ErickFolderJob.find,
   };
   const notices = [
     { _id: '507f1f77bcf86cd799439001', title: 'Unread 1', message: 'One', severity: 'low', readBy: [], createdAt: new Date('2026-10-06T00:00:00Z') },
@@ -272,6 +283,7 @@ test('quick notification feed includes every unread item and only three visible 
   Notification.find = () => listQuery(notices);
   AgencyRefreshJob.find = () => listQuery([]);
   MailJob.find = () => listQuery([]);
+  ErickFolderJob.find = () => listQuery([]);
 
   try {
     const res = response();
@@ -293,6 +305,7 @@ test('quick notification feed includes every unread item and only three visible 
     Notification.find = originalMethods.notificationFind;
     AgencyRefreshJob.find = originalMethods.refreshFind;
     MailJob.find = originalMethods.mailFind;
+    ErickFolderJob.find = originalMethods.erickFind;
   }
 });
 
@@ -380,6 +393,7 @@ test('the bell counts everything unread and summarizes the pending groups', asyn
   t.mock.method(AgencyMonthlyInspection, 'find', () => listQuery([]));
   t.mock.method(AgencyRefreshJob, 'find', () => listQuery([]));
   t.mock.method(MailJob, 'find', () => listQuery([]));
+  t.mock.method(ErickFolderJob, 'find', () => listQuery([]));
   t.mock.method(Notification, 'find', (value) => {
     if (value.notificationType.$in) {
       momentsFilter = value;
@@ -449,6 +463,7 @@ test('administrators see what others did, can read it and it stops counting', as
   t.mock.method(AgencyMonthlyFiles, 'find', () => listQuery([]));
   t.mock.method(AgencyRefreshJob, 'find', () => listQuery([]));
   t.mock.method(MailJob, 'find', () => listQuery([]));
+  t.mock.method(ErickFolderJob, 'find', () => listQuery([]));
   t.mock.method(Notification, 'find', () => listQuery([]));
   t.mock.method(ActivityLog, 'find', () => listQuery([]));
   t.mock.method(AgencyHistory, 'find', (filter) => {

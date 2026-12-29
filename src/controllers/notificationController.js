@@ -6,6 +6,7 @@ const AgencyMonthlyFiles = require('../models/AgencyMonthlyFiles');
 const AgencyMonthlyInspection = require('../models/AgencyMonthlyInspection');
 const AgencyRefreshJob = require('../models/AgencyRefreshJob');
 const CalendarEvent = require('../models/CalendarEvent');
+const ErickFolderJob = require('../models/ErickFolderJob');
 const MailJob = require('../models/MailJob');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
@@ -34,7 +35,7 @@ const MAX_PANEL_NOTIFICATIONS = 60;
 const MAX_QUICK_VIEW_HIDDEN_NOTIFICATIONS = 1000;
 const REMINDER_ID_PATTERN = /^reminder:\d{4}-\d{2}:[a-f\d]{24}$/i;
 const PENDING_GROUP_ID_PATTERN = /^pending_(?:files|schedule|authorization):(?:global|admin|consultant:[a-f\d]{24}):\d{4}-\d{2}$/i;
-const JOB_ID_PATTERN = /^job:(refresh|integrity|mail):[a-f\d]{24}$/i;
+const JOB_ID_PATTERN = /^job:(refresh|integrity|mail|erick):[a-f\d]{24}$/i;
 const ACTIVITY_ID_PATTERN = /^activit(?:y|ies):[a-f\d]{24}$/i;
 const MAX_READ_IDS = 500;
 // Margen para que una pantalla abierta lo reciba, aunque consulte cada 30 segundos.
@@ -182,7 +183,7 @@ async function getNotifications(req, res, next) {
         .select('_id nombre status archivos reviewPeriods consultantId auxiliaryConsultantId')
         .lean()
       : Promise.resolve([]);
-    const [agencies, monthlyRecords, announcements, refreshJobs, mailJobs, activity, moments] = await Promise.all([
+    const [agencies, monthlyRecords, announcements, refreshJobs, mailJobs, erickFolderJobs, activity, moments] = await Promise.all([
       agenciesPromise,
       isAdmin || isConsultant
         ? AgencyMonthlyFiles.find({ period: getPeriodKey(period) }).select('agencyId archivos').lean()
@@ -217,6 +218,14 @@ async function getNotifications(req, res, next) {
         ],
       }).select('ownerEmail status year month total completed currentName templateName createdAt updatedAt')
         .sort({ updatedAt: -1 }).limit(30).lean(),
+      isAdmin
+        ? ErickFolderJob.find({
+          $or: [
+            { status: { $in: ACTIVE_STATUSES } },
+            { updatedAt: { $gte: new Date(now.getTime() - RECENT_COMPLETION_DAYS * 86400000) } },
+          ],
+        }).select('period status total completed createdAt updatedAt').sort({ updatedAt: -1 }).limit(10).lean()
+        : [],
       isAdmin ? getTeamActivity(req.user, now) : [],
       req.query?.view === 'panel' ? getMoments(userId, now) : [],
     ]);
@@ -286,6 +295,7 @@ async function getNotifications(req, res, next) {
       activity,
       refreshJobs: isConsultant ? [] : refreshJobs,
       mailJobs: isConsultant ? [] : mailJobs,
+      erickFolderJobs,
       userId,
       period,
       scope: isConsultant ? 'consultant' : 'global',

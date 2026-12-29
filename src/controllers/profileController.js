@@ -6,7 +6,7 @@ const { listAuthSessions, revokeOtherAuthSessions } = require('../services/authS
 const { getOwnActivity } = require('../services/teamActivity');
 const { getPushTopics } = require('../utils/notificationCatalog');
 const { success } = require('../utils/response');
-const { getUserProfile } = require('../utils/userProfile');
+const { getUserProfile, parseBackground } = require('../utils/userProfile');
 const { validateUserInput } = require('./userController');
 
 const EDITABLE_FIELDS = ['telefono', 'perfil', 'mutedPushTopics'];
@@ -80,10 +80,18 @@ async function updateProfile(req, res, next) {
   if (fields.includes('perfil')) {
     const { perfil } = body;
     const isValid = perfil && typeof perfil === 'object' && !Array.isArray(perfil)
-      && Object.keys(perfil).join() === 'color';
+      && Object.keys(perfil).every((field) => ['color', 'fondo'].includes(field));
     const { errors, value } = validateUserInput({ color: perfil?.color }, true);
     if (!isValid || errors.color || !value.color) {
       return res.status(400).json({ success: false, message: 'Elige un color válido.' });
+    }
+    // `fondo: null` lo quita; si no viene, se queda como estaba.
+    if (perfil.fondo !== undefined) {
+      const fondo = parseBackground(perfil.fondo);
+      if (perfil.fondo !== null && !fondo) {
+        return res.status(400).json({ success: false, message: 'Elige un fondo válido.' });
+      }
+      user.set('perfil.fondo', fondo || undefined);
     }
     user.set('perfil.color', value.color);
   }

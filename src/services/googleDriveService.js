@@ -17,8 +17,16 @@ function getGoogleDriveErrorStatus(error) {
   return Number(match?.[1] || match?.[2]) || 0;
 }
 
+// Drive avisa del exceso de peticiones con 403, no solo con 429.
+function isGoogleDriveRateLimit(error) {
+  const reasons = error?.response?.data?.error?.errors || error?.errors;
+  return Array.isArray(reasons)
+    && reasons.some(({ reason }) => ['rateLimitExceeded', 'userRateLimitExceeded'].includes(reason));
+}
+
 function isTransientGoogleDriveError(error) {
   const status = getGoogleDriveErrorStatus(error);
+  if (isGoogleDriveRateLimit(error)) return true;
   if ([408, 429, 500, 502, 503, 504].includes(status)) return true;
   return ['ECONNABORTED', 'ECONNRESET', 'EAI_AGAIN', 'ETIMEDOUT'].includes(
     String(error?.code || error?.cause?.code || ''),
@@ -228,6 +236,7 @@ async function deleteDriveFile(drive, fileId) {
 
 module.exports = {
   deleteDriveFile,
+  escapeDriveQuery,
   createOrGetPublicDriveCopy,
   findDriveFileByAppProperties,
   findOrCreateFolder,

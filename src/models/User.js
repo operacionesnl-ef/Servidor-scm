@@ -2,9 +2,17 @@ const mongoose = require('mongoose');
 
 const COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 
+/** Fondo del avatar. Es opcional: sin él se usa `color`. Cada tipo nuevo se valida en utils/userProfile.js. */
+const backgroundSchema = new mongoose.Schema({
+  tipo: { type: String, enum: ['gradiente'], required: true },
+  colores: [{ type: String, lowercase: true, match: COLOR_PATTERN }],
+  angulo: { type: Number, min: 0, max: 360 },
+}, { _id: false });
+
 /** Lo que cada quien personaliza y ven los demás. Se lee con `getUserProfile` (utils/userProfile.js). */
 const profileSchema = new mongoose.Schema({
   color: { type: String, lowercase: true, match: COLOR_PATTERN },
+  fondo: { type: backgroundSchema },
 }, { _id: false });
 
 const userSchema = new mongoose.Schema(

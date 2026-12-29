@@ -314,6 +314,7 @@ function buildNotificationFeed({
   announcements,
   refreshJobs,
   mailJobs,
+  erickFolderJobs = [],
   userId,
   period,
   scope = 'global',
@@ -355,6 +356,10 @@ function buildNotificationFeed({
       job.jobType === 'integrity' ? 'Verificación de integridad' : 'Actualización de agencias',
     )),
     ...mailJobs.map((job) => serializeJob(job, 'mail', `Envío de correo · ${job.templateName}`)),
+    ...erickFolderJobs.map((job) => {
+      const [year, month] = job.period.split('-');
+      return serializeJob({ ...job, year, month }, 'erick', 'Carpeta Erick');
+    }),
   ].filter((item) => (
     // Al terminar, quien lo inició ya tiene su aviso con el resultado.
     item.category === 'process' || !noticedProcessIds.has(item.processId)

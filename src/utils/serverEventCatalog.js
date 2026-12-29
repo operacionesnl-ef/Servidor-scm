@@ -21,6 +21,8 @@ const EVENT_LABELS = {
   dc3_job_retried: 'DC3 reintentado',
   document_discovery_job_finished: 'Descubrimiento documental terminado',
   environment_control_scan_failed: 'Falló el sondeo de medio ambiente',
+  erick_folder_finished: 'Carpeta Erick generada',
+  erick_folder_failed: 'Falló la generación de la Carpeta Erick',
   event_store_failed: 'No se pudo guardar el evento',
   document_search_started: 'Búsqueda documental iniciada',
   document_search_root_started: 'Recuperando archivos de Drive',
@@ -51,7 +53,7 @@ const EVENT_CATEGORIES = [
   [/^(job_|mail_job)/, 'correos'],
   [/^agency_/, 'agencias'],
   [/^dc3_/, 'dc3'],
-  [/^document_/, 'documentos'],
+  [/^(document|erick)_/, 'documentos'],
   [/^environment_/, 'medio_ambiente'],
 ];
 

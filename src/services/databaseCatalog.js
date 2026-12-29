@@ -17,6 +17,7 @@ const COLLECTIONS = {
   agencymonthlyinspections: ['agencias', 'datos', 'Autorización y visita mensual de cada agencia'],
   agencyhistories: ['agencias', 'registro', 'Historial de cambios de cada agencia'],
   agencyrefreshjobs: ['agencias', 'cola', 'Actualizaciones y verificaciones de archivos'],
+  erickfolderjobs: ['agencias', 'cola', 'Generaciones de la Carpeta Erick por período'],
 
   calendarevents: ['visitas', 'datos', 'Visitas y actividades del calendario'],
   monthlyschedulegenerations: ['visitas', 'estado', 'Rutas mensuales ya generadas'],

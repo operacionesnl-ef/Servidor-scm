@@ -219,7 +219,11 @@ const updateUser = async (req, res, next) => {
 
     const { color, ...account } = value;
     Object.assign(user, account);
-    if (color) user.set('perfil.color', color);
+    if (color) {
+      // El fondo propio taparía el color nuevo.
+      if (user.perfil?.fondo && color !== getUserProfile(user).color) user.set('perfil.fondo', undefined);
+      user.set('perfil.color', color);
+    }
     await user.save();
     req.auditSubject = user.nombre;
     return success(res, publicUser(user), 'User updated');
