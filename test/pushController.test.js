@@ -59,5 +59,6 @@ test('expired devices are removed and only temporary failures are retried', asyn
   const payload = JSON.parse(send.mock.calls.at(-1).arguments[1]);
   assert.equal(payload.actionLabel, 'Ver visita');
   assert.equal(payload.id, 'n1');
+  assert.equal(payload.momentary, true);
   assert.equal(send.mock.calls.at(-1).arguments[2].urgency, 'high');
 });

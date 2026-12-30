@@ -122,6 +122,16 @@ const sendDatabaseError = (err, res, next) => {
   return next(err);
 };
 
+/** Solo un developer puede nombrar developers o modificar sus cuentas. */
+const rejectDeveloperChange = (req, res, ...roles) => {
+  if (!roles.includes('developer') || req.user?.rol === 'developer') return false;
+  res.status(403).json({
+    success: false,
+    message: 'Solo un developer puede asignar ese rol o modificar la cuenta de un developer.',
+  });
+  return true;
+};
+
 const isLastActiveDeveloper = async (user, nextRole, nextStatus) => {
   if (user.rol !== 'developer' || user.status !== 'activo') return false;
   if (nextRole === 'developer' && nextStatus === 'activo') return false;
@@ -178,6 +188,7 @@ const getUserActivity = async (req, res, next) => {
 const createUser = async (req, res, next) => {
   const { errors, value } = validateUserInput(req.body, false);
   if (Object.keys(errors).length) return sendValidationFailure(res, errors);
+  if (rejectDeveloperChange(req, res, value.rol)) return undefined;
 
   try {
     const { color, ...account } = value;
@@ -205,6 +216,7 @@ const updateUser = async (req, res, next) => {
   try {
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    if (rejectDeveloperChange(req, res, user.rol, value.rol)) return undefined;
 
     const isSelf = String(user._id) === String(req.user._id);
     if (isSelf && ((value.rol && value.rol !== user.rol) || (value.status && value.status !== user.status))) {
@@ -238,6 +250,7 @@ const deactivateUser = async (req, res, next) => {
   try {
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    if (rejectDeveloperChange(req, res, user.rol)) return undefined;
     if (String(user._id) === String(req.user._id)) {
       return res.status(409).json({ success: false, message: 'You cannot deactivate your own account' });
     }

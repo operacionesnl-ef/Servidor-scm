@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const requireAuth = require('../middlewares/requireAuth');
-const requireDeveloper = require('../middlewares/requireDeveloper');
+const requireAdministration = require('../middlewares/requireAdministration');
 const {
 	getUsers,
 	getUserActivity,
@@ -10,7 +10,7 @@ const {
 	deactivateUser,
 } = require('../controllers/userController');
 
-router.use(requireAuth, requireDeveloper);
+router.use(requireAuth, requireAdministration);
 router.get('/', getUsers);
 router.get('/:id/activity', getUserActivity);
 router.post('/', createUser);

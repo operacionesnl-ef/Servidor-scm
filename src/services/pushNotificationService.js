@@ -25,6 +25,10 @@ async function deliverPush(subscriptions, notification) {
     ...(notification.tag ? { tag: notification.tag } : {}),
     ...(notification.type ? { type: notification.type, actionLabel: info.actionLabel } : {}),
     ...(notification.id ? { id: notification.id } : {}),
+    // Lo momentáneo se cierra solo en el dispositivo; la cuenta regresiva, al llegar la hora (`until`).
+    ...(info.momentary ? { momentary: true } : {}),
+    ...(notification.until ? { until: notification.until } : {}),
+    ...(notification.silent ? { silent: true } : {}),
     // Con EFCORE a la vista basta el aviso dentro de la pantalla: ya está en el centro.
     ...(notification.inFeed ? { inFeed: true } : {}),
   });

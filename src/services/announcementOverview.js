@@ -25,6 +25,7 @@ const TYPE_LABELS = {
   visit_attendance_confirmation: 'Confirmar quién asiste a la visita',
   visit_scheduled: 'Visita programada',
   visit_changed: 'Visita cambiada',
+  visit_changed_authorized: 'Visita cambiada y autorizada',
   visit_cancelled: 'Visita cancelada',
   visit_authorized: 'Visita autorizada',
   visit_not_authorized: 'Visita no autorizada',

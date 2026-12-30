@@ -7,6 +7,9 @@ const { createConsultantNotification } = require('./consultantNotifications');
 const { getAgencyConsultants } = require('../utils/agencyConsultants');
 const { ensureMonthlyInspections } = require('./agencyMonthlyInspectionReminders');
 const { dispatchMonthlyReportReminders } = require('./monthlyReportReminderWorker');
+const {
+  getCountdownMinutes, getCountdownSteps, isAttending, needsConfirmation,
+} = require('./visitCountdown');
 const { logEvent } = require('../utils/consoleLogger');
 const { trackWorkerRun } = require('../utils/workerStatus');
 
@@ -16,8 +19,10 @@ const MAX_REMINDER_MINUTES = 525600;
 // "Tu visita comienza ahora" todavía sirve si el servidor tardó unos minutos en revisarlo.
 const VISIT_START_GRACE_MS = 5 * 60 * 1000;
 const RECENT_NOTICE_MS = 30 * 60 * 1000;
+// La cuenta regresiva sí se anuncia aunque la visita se haya programado hace poco.
+const RECENT_NOTICE_BEFORE_COUNTDOWN_MS = 3 * 60 * 1000;
 const VISIT_DATE_NOTICES = [
-  'visit_scheduled', 'visit_changed', 'visit_authorized',
+  'visit_scheduled', 'visit_changed', 'visit_authorized', 'visit_changed_authorized',
 ].flatMap((type) => [type, `${type}_auxiliary`]).concat('visit_attendance_confirmation');
 let workerPromise = null;
 let pollTimer = null;
@@ -43,20 +48,13 @@ function getVisitThreadKey(eventId) {
   return `visit:${eventId}`;
 }
 
-/** Quien ya confirmó que irá la otra persona no necesita recordatorios de esa visita. */
-function isAttending(role, attendanceStatus) {
-  if (attendanceStatus === 'primary') return role === 'principal';
-  if (attendanceStatus === 'auxiliary') return role === 'auxiliary';
-  return true;
-}
-
 /** Al programar o mover una visita ya se avisó con su fecha: repetirla minutos después sobra. */
-function wasJustNotified(event, userId, now) {
+function wasJustNotified(event, userId, now, windowMs) {
   return Notification.exists({
     recipientUserId: userId,
     threadKey: getVisitThreadKey(event._id),
     notificationType: { $in: VISIT_DATE_NOTICES },
-    createdAt: { $gte: new Date(now.getTime() - RECENT_NOTICE_MS) },
+    createdAt: { $gte: new Date(now.getTime() - windowMs) },
   });
 }
 
@@ -78,7 +76,7 @@ function buildReminder(event, { role, agencyName, minutesBefore, attendanceStatu
     timeStyle: 'short',
     timeZone: 'America/Mexico_City',
   });
-  if (role === 'auxiliary' && attendanceStatus === 'pending') {
+  if (needsConfirmation(role, attendanceStatus)) {
     return {
       title: `Confirmación pendiente: ${agencyName}`,
       message: `${agencyName} tiene una visita programada para el ${visitDate}. Confirma en Inspecciones si asistirás tú o el consultor principal.`,
@@ -116,8 +114,8 @@ async function dispatchOneReminder(event, recipient, minutesBefore, now, attenda
       consultantId: event.consultantId,
       startAt: event.startAt,
       'reminders.enabled': true,
-      // El aviso de inicio (0) no depende de la lista que eligió el usuario.
-      ...(minutesBefore ? { 'reminders.minutesBefore': minutesBefore } : {}),
+      // El inicio (0) y los pasos de la cuenta regresiva no están en la lista que eligió el usuario.
+      ...(event.reminders.minutesBefore?.includes(minutesBefore) ? { 'reminders.minutesBefore': minutesBefore } : {}),
       reminderDispatchKeys: { $ne: dispatchKey },
     },
     { $addToSet: { reminderDispatchKeys: dispatchKey } },
@@ -125,7 +123,13 @@ async function dispatchOneReminder(event, recipient, minutesBefore, now, attenda
   if (!claimed.modifiedCount) return false;
 
   try {
-    if (minutesBefore > 0 && await wasJustNotified(event, userId, now)) return false;
+    const isCountdown = minutesBefore > 0 && minutesBefore <= getCountdownMinutes(event)
+      && !needsConfirmation(recipient.role, attendanceStatus);
+    const recentMs = isCountdown ? RECENT_NOTICE_BEFORE_COUNTDOWN_MS : RECENT_NOTICE_MS;
+    if (minutesBefore > 0 && await wasJustNotified(event, userId, now, recentMs)) return false;
+    // El primer aviso suena; los siguientes solo actualizan los minutos que faltan.
+    const isStep = isCountdown && !event.reminders.minutesBefore.includes(minutesBefore)
+      && wasReminded(event, userId);
     const agency = event.agencyId && typeof event.agencyId === 'object' ? event.agencyId : null;
     const notification = await createConsultantNotification({
       ...buildReminder(event, {
@@ -142,6 +146,8 @@ async function dispatchOneReminder(event, recipient, minutesBefore, now, attenda
       agencyId: agency?._id || null,
       agencyName: agency?.nombre,
       eventAt: event.startAt,
+      countdown: isCountdown,
+      silent: isStep,
       threadKey: getVisitThreadKey(event._id),
       idempotencyKey: `calendar-reminder:${event._id}:${minutesBefore}:${event.startAt.getTime()}:${userId}`,
     });
@@ -160,10 +166,20 @@ async function dispatchOneReminder(event, recipient, minutesBefore, now, attenda
   }
 }
 
+/** Ya se le avisó de esta visita dentro de la cuenta regresiva. */
+function wasReminded(event, userId) {
+  const prefix = `${event.startAt.getTime()}:${userId}:`;
+  return (event.reminderDispatchKeys || []).some((key) => {
+    const minutes = key.startsWith(prefix) ? Number(key.slice(prefix.length)) : 0;
+    return minutes > 0 && minutes <= getCountdownMinutes(event);
+  });
+}
+
 /** Recordatorio que toca ahora. Si vencieron varios (servidor detenido), basta el más próximo. */
-function getDueOffset(event, now) {
+function getDueOffset(event, now, { countsDown }) {
   const offsets = event.reminders?.minutesBefore || [];
-  const due = (event.type === 'agency_visit' ? [...offsets, 0] : offsets).filter((minutes) => (
+  const steps = countsDown ? getCountdownSteps(event) : [];
+  const due = (event.type === 'agency_visit' ? [...offsets, ...steps, 0] : offsets).filter((minutes) => (
     event.startAt.getTime() - minutes * 60 * 1000 <= now.getTime()
   ));
   return due.length ? Math.min(...due) : null;
@@ -178,7 +194,7 @@ async function dispatchCalendarReminders(now = new Date()) {
     startAt: { $gt: new Date(now.getTime() - VISIT_START_GRACE_MS), $lte: latestStartAt },
   })
     .populate('agencyId', 'nombre consultantId auxiliaryConsultantId')
-    .select('_id title type startAt consultantId reminders agencyId')
+    .select('_id title type startAt consultantId reminders agencyId reminderDispatchKeys')
     .lean();
 
   const agencyVisitIds = events
@@ -198,12 +214,14 @@ async function dispatchCalendarReminders(now = new Date()) {
     const recipients = event.type === 'agency_visit'
       ? getAgencyConsultants(event.agencyId)
       : event.consultantId ? [{ id: String(event.consultantId), role: 'principal' }] : [];
-    const minutesBefore = getDueOffset(event, now);
-    if (minutesBefore === null) continue;
     const { attendanceStatus, visitStatus } = inspectionByEventId.get(String(event._id)) || {};
     if (visitStatus === 'completed') continue;
     for (const recipient of recipients) {
       if (!isAttending(recipient.role, attendanceStatus)) continue;
+      const minutesBefore = getDueOffset(event, now, {
+        countsDown: !needsConfirmation(recipient.role, attendanceStatus),
+      });
+      if (minutesBefore === null) continue;
       try {
         if (await dispatchOneReminder(event, recipient, minutesBefore, now, attendanceStatus)) {
           dispatched += 1;

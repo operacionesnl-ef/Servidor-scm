@@ -17,6 +17,7 @@ const {
   subscribeToNotificationChanges,
 } = require('../services/notificationEvents');
 const { getTeamActivity } = require('../services/teamActivity');
+const { getVisitCountdowns } = require('../services/visitCountdown');
 const {
   buildNotificationFeed,
   getMexicoPeriod,
@@ -126,6 +127,8 @@ async function getMoments(userId, now) {
     recipientUserId: userId,
     notificationType: { $in: MOMENTARY_TYPES },
     createdAt: { $gte: new Date(now.getTime() - MOMENTARY_WINDOW_MS) },
+    // La cuenta regresiva ya se ve en pantalla: sus avisos son solo para el dispositivo.
+    countdown: { $ne: true },
     readBy: { $ne: userId },
   }).sort({ createdAt: -1 }).lean();
   return moments.map((notification) => serializeAnnouncement(notification, userId, { now }));
@@ -183,7 +186,7 @@ async function getNotifications(req, res, next) {
         .select('_id nombre status archivos reviewPeriods consultantId auxiliaryConsultantId')
         .lean()
       : Promise.resolve([]);
-    const [agencies, monthlyRecords, announcements, refreshJobs, mailJobs, erickFolderJobs, activity, moments] = await Promise.all([
+    const [agencies, monthlyRecords, announcements, refreshJobs, mailJobs, erickFolderJobs, activity, moments, countdowns] = await Promise.all([
       agenciesPromise,
       isAdmin || isConsultant
         ? AgencyMonthlyFiles.find({ period: getPeriodKey(period) }).select('agencyId archivos').lean()
@@ -228,6 +231,7 @@ async function getNotifications(req, res, next) {
         : [],
       isAdmin ? getTeamActivity(req.user, now) : [],
       req.query?.view === 'panel' ? getMoments(userId, now) : [],
+      req.query?.view === 'quick' ? [] : getVisitCountdowns(userId, now),
     ]);
     const agencyIds = agencies.map((agency) => agency._id);
     const inspections = agencyIds.length
@@ -312,7 +316,11 @@ async function getNotifications(req, res, next) {
     if (req.query?.view === 'panel') {
       return res.json({
         ...buildPanel(feed, items),
-        moments,
+        // La propia cuenta regresiva anuncia que ya es hora: repetirlo sobra.
+        moments: moments.filter(({ type, threadKey }) => (
+          !type.startsWith('visit_started') || !countdowns.some(({ id }) => threadKey === `visit:${id}`)
+        )),
+        countdowns,
         unreadCount: items.filter(isUnread).length,
         period: periodInfo,
       });
@@ -330,6 +338,7 @@ async function getNotifications(req, res, next) {
     return res.json({
       ...feed,
       items: visibleItems,
+      countdowns,
       unreadCount: items.filter(isUnread).length,
       period: periodInfo,
     });

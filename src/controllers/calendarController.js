@@ -263,6 +263,18 @@ async function notifyVisitChange(event, notification, idempotencySuffix, actor, 
         auxiliaryType: 'visit_cancelled_auxiliary',
       },
     };
+    if (notification === 'authorized' && isMoved) {
+      // Mientras no estaba autorizada no se le avisó del cambio: se le dice todo junto.
+      Object.assign(messages.authorized, {
+        detail: messages.changed.detail,
+        title: `Cambio de fecha y visita autorizada: ${agencyName}`,
+        message: `${who} cambió la fecha y autorizó tu visita. Nueva fecha: ${dateLabel} (antes ${formatVisitDate(previousStartAt)}).`,
+        type: 'visit_changed_authorized',
+        auxiliaryTitle: messages.changed.auxiliaryTitle,
+        auxiliaryMessage: messages.changed.auxiliaryMessage,
+        auxiliaryType: inspection ? 'visit_attendance_confirmation' : 'visit_changed_authorized_auxiliary',
+      });
+    }
     const content = messages[notification];
     await Promise.all(recipient.consultants.map(({ id, role }) => {
       const auxiliary = role === 'auxiliary';
@@ -716,6 +728,7 @@ async function updateCalendarEvent(req, res, next) {
       startAt: event.startAt,
       endAt: event.endAt,
       updatedAt: event.updatedAt,
+      rescheduledFrom: event.rescheduledFrom,
     };
     const previousRecipient = previousEvent.authorized
       ? await getVisitConsultant(previousEvent)
@@ -765,6 +778,11 @@ async function updateCalendarEvent(req, res, next) {
     const previousAgencyId = eventAgencyId(event);
     const previousTitle = event.title;
     Object.assign(event, value, { updatedBy: req.user._id });
+    if (event.authorized || agencyChanged) {
+      event.rescheduledFrom = null;
+    } else if (previousEvent.startAt.getTime() !== event.startAt.getTime()) {
+      event.rescheduledFrom = previousEvent.rescheduledFrom || previousEvent.startAt;
+    }
     await event.save();
     const nextRecipient = event.authorized ? await getVisitConsultant(event) : null;
     const scheduleChanged = previousEvent.startAt.getTime() !== event.startAt.getTime()
@@ -799,7 +817,7 @@ async function updateCalendarEvent(req, res, next) {
           ? 'scheduled'
           : 'authorized';
       await notifyVisitChange(event, notice, `${notice}:${event.updatedAt.getTime()}`, req.user, {
-        previousStartAt: previousEvent.startAt,
+        previousStartAt: (!agencyChanged && previousEvent.rescheduledFrom) || previousEvent.startAt,
       });
     }
     await event.populate(POPULATES);

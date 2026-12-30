@@ -44,6 +44,8 @@ const calendarEventSchema = new mongoose.Schema({
   consultantId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   notes: { type: String, trim: true, maxlength: 4000, default: '' },
   authorized: { type: Boolean, default: true },
+  // Fecha que tenía antes de moverse sin estar autorizada: el cambio se avisa al autorizarla.
+  rescheduledFrom: { type: Date, default: null },
   reminders: { type: reminderSchema, default: () => ({}) },
   recurrenceSeriesId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
   recurrence: { type: recurrenceSchema, default: null },

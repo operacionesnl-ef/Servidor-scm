@@ -24,6 +24,9 @@ const notificationSchema = new mongoose.Schema({
   actorName: { type: String, trim: true, maxlength: 160 },
   agencyName: { type: String, trim: true, maxlength: 200 },
   eventAt: { type: Date },
+  // Cuenta regresiva de una visita: se queda en el dispositivo hasta `eventAt`; los pasos no suenan.
+  countdown: { type: Boolean },
+  silent: { type: Boolean },
   // Avisos sobre lo mismo (una visita, una asignación): en el centro solo se ve el más reciente.
   threadKey: { type: String, trim: true, maxlength: 120 },
   // Entrega push. `dueAt` solo existe mientras queda algo por enviar.

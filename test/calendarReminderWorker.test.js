@@ -186,6 +186,53 @@ test('nobody is reminded of a visit that is done or that someone else will atten
   }), []);
 });
 
+test('the countdown rings once, goes down in silence every five minutes and ends with the start', async (t) => {
+  const start = new Date('2026-10-14T16:00:00Z');
+  const event = dueEvent(start);
+  event.startAt = start;
+  event.reminders.minutesBefore = [30];
+  event.reminderDispatchKeys = [];
+  const saved = [];
+  t.mock.method(CalendarEvent, 'find', () => listQuery([event]));
+  t.mock.method(AgencyMonthlyInspection, 'find', () => listQuery([]));
+  t.mock.method(Notification, 'exists', async () => null);
+  t.mock.method(CalendarEvent, 'updateOne', async (_filter, { $addToSet }) => {
+    const key = $addToSet.reminderDispatchKeys;
+    if (event.reminderDispatchKeys.includes(key)) return { modifiedCount: 0 };
+    event.reminderDispatchKeys = [...event.reminderDispatchKeys, key];
+    return { modifiedCount: 1 };
+  });
+  t.mock.method(Notification, 'findOneAndUpdate', async (_filter, update) => {
+    saved.push(update.$setOnInsert);
+    return update.$setOnInsert;
+  });
+  for (let minutes = 40; minutes >= -2; minutes -= 1) {
+    await dispatchCalendarReminders(new Date(start.getTime() - minutes * 60_000));
+  }
+  assert.deepEqual(saved.map(({ title }) => title), [
+    ...[30, 25, 20, 15, 10, 5].map((minutes) => `Visita en ${minutes} minutos: Agencia Norte`),
+    'Tu visita comienza ahora: Agencia Norte',
+  ]);
+  assert.deepEqual(saved.map(({ silent }) => Boolean(silent)), [false, true, true, true, true, true, false]);
+  assert.deepEqual(saved.map(({ countdown }) => Boolean(countdown)), [true, true, true, true, true, true, false]);
+});
+
+test('an auxiliary who has not confirmed is asked once, not at every step', async (t) => {
+  const start = new Date('2026-10-14T16:00:00Z');
+  const event = dueEvent(start);
+  event.startAt = start;
+  const auxiliaryId = new mongoose.Types.ObjectId();
+  event.agencyId.auxiliaryConsultantId = auxiliaryId;
+  const inspection = { calendarEventId: event._id, attendanceStatus: 'pending' };
+  const isForAuxiliary = ({ recipientUserId }) => String(recipientUserId) === String(auxiliaryId);
+  const at = (minutes) => new Date(start.getTime() - minutes * 60_000);
+  event.reminders.minutesBefore = [30];
+  const early = (await getReminders(t, { event, now: at(30), inspection })).filter(isForAuxiliary);
+  const later = (await getReminders(t, { event, now: at(20), inspection })).filter(isForAuxiliary);
+  assert.equal(early.length, 1);
+  assert.equal(later[0].idempotencyKey, early[0].idempotencyKey);
+});
+
 test('a visit scheduled minutes ago is not repeated as a reminder', async (t) => {
   const now = new Date('2026-10-14T16:00:00Z');
   assert.deepEqual(await getReminders(t, { event: dueEvent(now), now, justNotified: true }), []);

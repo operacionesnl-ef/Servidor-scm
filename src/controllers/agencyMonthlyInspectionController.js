@@ -9,7 +9,7 @@ const User = require('../models/User');
 const { success } = require('../utils/response');
 const { recordAgencyHistory } = require('../services/agencyHistory');
 const { notifyAgencyConsultants, resolveNotifications } = require('../services/consultantNotifications');
-const { getActorName } = require('../utils/notificationCatalog');
+const { formatVisitDate, getActorName } = require('../utils/notificationCatalog');
 const {
   formatSuggestedStartAt,
   validateCalendarSlots,
@@ -246,6 +246,31 @@ async function getMonthlyInspectionOverview(req, res, next) {
   }
 }
 
+/**
+ * Aviso de una visita que ya tenía fecha al autorizarla. Si se movió mientras no estaba autorizada,
+ * el consultor aún no lo sabe: se le dice la fecha nueva y la anterior.
+ */
+function getAuthorizedVisitNotice(agency, { startAt, rescheduledFrom }, actor) {
+  const who = getActorName(actor);
+  const date = formatVisitDate(startAt);
+  const isMoved = rescheduledFrom && new Date(rescheduledFrom).getTime() !== new Date(startAt).getTime();
+  const message = isMoved
+    ? `${who} cambió la fecha y autorizó la visita. Nueva fecha: ${date} (antes ${formatVisitDate(rescheduledFrom)}).`
+    : `${who} autorizó la visita del ${date}.`;
+  return {
+    ...(isMoved ? {
+      title: `Cambio de fecha y visita autorizada: ${agency.nombre}`,
+      notificationType: 'visit_changed_authorized',
+    } : {}),
+    message,
+    detail: isMoved ? `Nueva fecha: ${date} · Antes: ${formatVisitDate(rescheduledFrom)}` : date,
+    auxiliaryTitle: `${isMoved ? 'Cambio de visita, confirma' : 'Confirma'} tu asistencia: ${agency.nombre}`,
+    auxiliaryMessage: `${message} Confirma en Inspecciones si asistirás tú o el consultor principal.`,
+    auxiliaryNotificationType: 'visit_attendance_confirmation',
+    eventAt: startAt,
+  };
+}
+
 async function updateMonthlyAuthorization(req, res, next) {
   if (!validAgencyId(req.params.id, res) || !validPeriod(req.params.period, res)) return;
   const { authorizationStatus } = req.body || {};
@@ -286,11 +311,17 @@ async function updateMonthlyAuthorization(req, res, next) {
       },
       { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
     );
+    const approved = authorizationStatus === 'authorized';
+    let visit = null; // Como estaba antes de este cambio
     if (record.calendarEventId) {
       try {
-        await CalendarEvent.updateOne(
+        visit = await CalendarEvent.findOneAndUpdate(
           { _id: record.calendarEventId, agencyId: agency._id, type: 'agency_visit' },
-          { $set: { authorized: authorizationStatus === 'authorized', updatedBy: req.user._id } },
+          {
+            $set: {
+              authorized: approved, updatedBy: req.user._id, ...(approved ? { rescheduledFrom: null } : {}),
+            },
+          },
         );
       } catch (error) {
         console.error('[Calendar] No se pudo sincronizar la autorización de la visita:', error.message);
@@ -309,7 +340,7 @@ async function updateMonthlyAuthorization(req, res, next) {
         },
       });
       if (getAgencyConsultants(agency).length && authorizationStatus !== 'pending') {
-        const approved = authorizationStatus === 'authorized';
+        const visitNotice = approved && visit ? getAuthorizedVisitNotice(agency, visit, req.user) : null;
         await notifyAgencyConsultants(agency, {
           title: `${approved ? 'Visita autorizada' : 'Visita no autorizada'}: ${agency.nombre}`,
           message: approved
@@ -321,6 +352,7 @@ async function updateMonthlyAuthorization(req, res, next) {
             : `${getActorName(req.user)} no autorizó la visita del período ${req.params.period}.`,
           actor: req.user,
           notificationType: approved ? 'visit_authorized' : 'visit_not_authorized',
+          ...visitNotice,
           actionUrl: `/agencias/${agency._id}?tab=inspections`,
           agencyId: agency._id,
           threadKey: record.calendarEventId
@@ -489,6 +521,15 @@ async function scheduleMonthlyVisit(req, res, next) {
     };
 
     let event;
+
+    if (record.calendarEventId && !eventData.authorized) {
+      const current = await CalendarEvent.findById(record.calendarEventId).select('startAt rescheduledFrom').lean();
+      if (current && current.startAt.getTime() !== value.startAt.getTime()) {
+        eventData.rescheduledFrom = current.rescheduledFrom || current.startAt;
+      }
+    } else {
+      eventData.rescheduledFrom = null;
+    }
 
     if (record.calendarEventId) {
       // ── Ya existe un evento vinculado: actualizarlo (reprogramación) ───

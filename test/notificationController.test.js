@@ -388,7 +388,13 @@ test('the bell counts everything unread and summarizes the pending groups', asyn
   });
   let filter;
   let momentsFilter;
-  t.mock.method(Agency, 'find', () => listQuery([{ _id: new mongoose.Types.ObjectId(), nombre: 'Norte', status: 'activa' }]));
+  const agency = { _id: new mongoose.Types.ObjectId(), nombre: 'Norte', status: 'activa', consultantId: user._id };
+  const visit = {
+    _id: new mongoose.Types.ObjectId(), type: 'agency_visit', agencyId: agency._id,
+    startAt: new Date(Date.now() + 20 * 60_000), reminders: { enabled: true, minutesBefore: [30] },
+  };
+  t.mock.method(Agency, 'find', () => listQuery([agency]));
+  t.mock.method(CalendarEvent, 'find', () => listQuery([visit]));
   t.mock.method(AgencyMonthlyFiles, 'find', () => listQuery([]));
   t.mock.method(AgencyMonthlyInspection, 'find', () => listQuery([]));
   t.mock.method(AgencyRefreshJob, 'find', () => listQuery([]));
@@ -397,7 +403,10 @@ test('the bell counts everything unread and summarizes the pending groups', asyn
   t.mock.method(Notification, 'find', (value) => {
     if (value.notificationType.$in) {
       momentsFilter = value;
-      return listQuery([notice('Visita en 10 minutos: Norte', new Date(), { notificationType: 'visit_reminder' })]);
+      return listQuery([
+        notice('Visita en 24 horas: Norte', new Date(), { notificationType: 'visit_reminder' }),
+        notice('Tu visita comienza ahora: Norte', new Date(), { notificationType: 'visit_started', threadKey: `visit:${visit._id}` }),
+      ]);
     }
     filter = value;
     return listQuery([
@@ -418,7 +427,9 @@ test('the bell counts everything unread and summarizes the pending groups', asyn
   assert.equal(res.body.pending[0].relatedItems, undefined);
   assert.equal(res.body.unreadCount, 3);
   // Los recordatorios con cuenta regresiva van aparte: ni en la lista ni en el contador.
-  assert.deepEqual(res.body.moments.map(({ title }) => title), ['Visita en 10 minutos: Norte']);
+  assert.deepEqual(res.body.moments.map(({ title }) => title), ['Visita en 24 horas: Norte']);
+  assert.deepEqual(res.body.countdowns.map(({ id, agencyName, durationMs }) => [id, agencyName, durationMs]), [[String(visit._id), 'Norte', 30 * 60_000]]);
+  assert.ok(Math.abs(res.body.countdowns[0].startsInMs - 20 * 60_000) < 5000);
   assert.ok(filter.notificationType.$nin.includes('visit_reminder_auxiliary'));
   assert.equal(momentsFilter.recipientUserId, user._id);
   assert.ok(Date.now() - momentsFilter.createdAt.$gte.getTime() < 2 * 60 * 1000);

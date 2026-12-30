@@ -22,6 +22,8 @@ const LEASE_MS = 2 * 60 * 1000;
 const MIN_GAP_MS = 10 * 60 * 1000;
 const RETRY_DELAYS_MS = [1, 5, 15].map((minutes) => minutes * 60 * 1000);
 const MAX_SEPARATE_PUSHES = 2;
+// Un paso de la cuenta regresiva deja de servir cuando toca el siguiente.
+const COUNTDOWN_STEP_TTL_S = 5 * 60;
 
 let pollTimer = null;
 let wakeTimer = null;
@@ -60,6 +62,8 @@ function buildSinglePush(notification, now) {
     type,
     inFeed: true,
     ...(isReminder ? { ttl: (new Date(eventAt).getTime() - now.getTime()) / 1000 } : {}),
+    ...(notification.countdown ? { until: new Date(eventAt).getTime() } : {}),
+    ...(notification.silent ? { silent: true, ttl: COUNTDOWN_STEP_TTL_S } : {}),
   };
 }
 
@@ -145,6 +149,7 @@ function finish(notifications, status, values = {}) {
 async function getNextTurn(userId, now) {
   const last = await Notification.findOne({
     recipientUserId: userId,
+    silent: { $ne: true }, // Lo que no suena no hace esperar a los demás.
     'push.sentAt': { $gt: new Date(now.getTime() - MIN_GAP_MS) },
   }).sort({ 'push.sentAt': -1 }).select('push.sentAt').lean();
   return getDaytime(last ? new Date(last.push.sentAt.getTime() + MIN_GAP_MS) : now);

@@ -16,6 +16,7 @@ const after = (minutes, from = NOON) => new Date(from.getTime() + minutes * MINU
 const getValue = (item, path) => path.split('.').reduce((value, key) => value?.[key], item);
 const toValue = (value) => (value instanceof Date ? value.getTime() : value);
 const OPERATORS = {
+  $ne: (value, expected) => value !== expected,
   $exists: (value, expected) => (value !== undefined) === expected,
   $in: (value, expected) => expected.includes(value),
   $lt: (value, expected) => value !== undefined && toValue(value) < toValue(expected),
@@ -136,6 +137,21 @@ test('non-urgent notices wait ten minutes between pushes and until morning; urge
   await deliverDuePushes(night);
   assert.equal(queue.deliveries.length, 3);
   assert.equal(queue.items[3].push.dueAt.toISOString(), '2026-12-23T14:00:00.000Z');
+});
+
+test('countdown steps update the device in silence and do not hold back other notices', async (t) => {
+  const queue = useQueue(t);
+  const visit = { eventAt: after(30), threadKey: 'visit:1', countdown: true };
+  queue.add('visit_reminder', visit);
+  await deliverDuePushes(NOON);
+  queue.add('visit_reminder', { ...visit, dueAt: after(5), silent: true });
+  await deliverDuePushes(after(5));
+  const [first, step] = queue.deliveries;
+  assert.deepEqual([first.until, first.silent, first.ttl], [after(30).getTime(), undefined, 30 * 60]);
+  assert.deepEqual([step.until, step.silent, step.ttl, step.tag], [after(30).getTime(), true, 5 * 60, first.tag]);
+  queue.add('visit_scheduled', { dueAt: after(11) });
+  await deliverDuePushes(after(11)); // el paso silencioso de hace 6 minutos no cuenta
+  assert.equal(queue.deliveries.at(-1).type, 'visit_scheduled');
 });
 
 test('read, replaced and outdated notices do not ring', async (t) => {

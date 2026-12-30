@@ -26,6 +26,7 @@ const TYPES = {
   visit_attendance_confirmation: { topic: 'visitas', icon: 'user-check', actionLabel: 'Confirmar asistencia', priority: 1, severity: 'high', urgency: 'high', action: 'te pide confirmar quién irá a', needsAction: true },
   visit_scheduled: { topic: 'visitas', icon: 'calendar-plus', actionLabel: 'Ver visita', priority: 1, action: 'programó tu visita a' },
   visit_changed: { topic: 'visitas', icon: 'calendar-clock', actionLabel: 'Ver visita', priority: 1, urgency: 'high', action: 'cambió tu visita a' },
+  visit_changed_authorized: { topic: 'visitas', icon: 'calendar-clock', actionLabel: 'Ver visita', priority: 1, urgency: 'high', action: 'cambió la fecha y autorizó tu visita a' },
   visit_cancelled: { topic: 'visitas', icon: 'calendar-x', actionLabel: 'Ver agencia', priority: 1, severity: 'high', urgency: 'high', action: 'canceló tu visita a' },
   visit_authorized: { topic: 'visitas', icon: 'calendar-check', actionLabel: 'Ver visita', priority: 2, action: 'autorizó tu visita a' },
   visit_not_authorized: { topic: 'visitas', icon: 'calendar-x', actionLabel: 'Ver agencia', priority: 2, severity: 'high', action: 'no autorizó tu visita a' },

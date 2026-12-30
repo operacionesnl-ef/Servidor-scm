@@ -29,6 +29,8 @@ async function createConsultantNotification({
   agencyId,
   agencyName,
   eventAt,
+  countdown,
+  silent,
   idempotencyKey,
   threadKey,
   actor,
@@ -53,6 +55,8 @@ async function createConsultantNotification({
           ...(agencyId ? { agencyId } : {}),
           ...(agencyName ? { agencyName: agencyName.slice(0, 200) } : {}),
           ...(eventAt ? { eventAt } : {}),
+          ...(countdown ? { countdown } : {}),
+          ...(silent ? { silent } : {}),
           ...(threadKey ? { threadKey } : {}),
           ...(actor?.nombre ? { actorName: actor.nombre } : {}),
           ...(info.push
