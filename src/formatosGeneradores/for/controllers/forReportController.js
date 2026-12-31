@@ -12,6 +12,7 @@ const {
   IDENTIFIER_PATTERN,
   MAX_IMAGE_BYTES,
   getDetectedImageMimeType,
+  getNextVisitNumber,
   isValidInspectionDate,
   reconcileReportContent,
   sanitizeOriginalName,
@@ -438,12 +439,12 @@ async function saveReportContent(req, res, next) {
           status: { $ne: 'archived' },
         })
           .sort({ 'generalData.inspectionDate': -1, createdAt: -1 })
-          .select('generalData.visitNumber')
+          .select('generalData.inspectionDate generalData.visitNumber')
           .lean();
-        value.generalData.visitNumber = Number.isInteger(previousReport?.generalData?.visitNumber)
-          && previousReport.generalData.visitNumber > 0
-          ? previousReport.generalData.visitNumber + 1
-          : Number(value.generalData.inspectionDate.slice(5, 7));
+        value.generalData.visitNumber = getNextVisitNumber(
+          previousReport,
+          value.generalData.inspectionDate,
+        );
       }
       report = new ForReport({
         reportId: `FOR-${crypto.randomUUID()}`,

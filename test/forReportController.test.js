@@ -261,9 +261,17 @@ test('defaults the first visit to the month and increments the previous report',
   await createReport('2026-10-23', 'request-key-0001');
   assert.equal(savedReports[0].generalData.visitNumber, 10);
 
-  previousReport = { generalData: { visitNumber: 10 } };
+  previousReport = { generalData: { inspectionDate: '2026-10-23', visitNumber: 10 } };
   await createReport('2026-11-23', 'request-key-0002');
   assert.equal(savedReports[1].generalData.visitNumber, 11);
+
+  previousReport = { generalData: { inspectionDate: '2026-12-23', visitNumber: 12 } };
+  await createReport('2027-01-23', 'request-key-0003');
+  assert.equal(savedReports[2].generalData.visitNumber, 1);
+
+  previousReport = { generalData: { inspectionDate: '2027-01-23', visitNumber: 1 } };
+  await createReport('2027-02-23', 'request-key-0004');
+  assert.equal(savedReports[3].generalData.visitNumber, 2);
 });
 
 test('rejects an update with a stale revision without saving', async () => {

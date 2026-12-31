@@ -18,6 +18,15 @@ function isValidInspectionDate(value) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+// Misma regla que getNextVisitNumber en el frontend: la numeración se reinicia cada año.
+function getNextVisitNumber(previousReport, inspectionDate) {
+  const previousYear = String(previousReport?.generalData?.inspectionDate || '').slice(0, 4);
+  if (previousYear && previousYear !== inspectionDate.slice(0, 4)) return 1;
+  const previousNumber = previousReport?.generalData?.visitNumber;
+  if (Number.isInteger(previousNumber) && previousNumber > 0) return previousNumber + 1;
+  return Number(inspectionDate.slice(5, 7));
+}
+
 function sanitizeOriginalName(value) {
   const name = String(value || '').split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, '').trim();
   return name.slice(0, 255) || 'evidencia';
@@ -261,6 +270,7 @@ module.exports = {
   MAX_IMAGE_BYTES,
   MAX_IMAGES_PER_EVIDENCE,
   getDetectedImageMimeType,
+  getNextVisitNumber,
   isValidInspectionDate,
   reconcileReportContent,
   sanitizeOriginalName,
