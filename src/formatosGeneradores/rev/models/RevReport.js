@@ -62,8 +62,8 @@ const revReportSchema = new mongoose.Schema({
     type: [extinguisherSchema],
     default: [],
     validate: {
-      validator: (extinguishers) => extinguishers.length <= 80,
-      message: 'El REV permite un máximo de 80 extintores.',
+      validator: (extinguishers) => extinguishers.length <= 100,
+      message: 'El REV permite un máximo de 100 extintores.',
     },
   },
   generatedExcel: {

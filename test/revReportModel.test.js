@@ -53,9 +53,9 @@ test('REV rejects multiple extinguisher types and accepts free-text locations', 
   assert.equal(freeTextLocation.extinguishers[0].ubicacion, 'Pasillo norte, junto al acceso');
 });
 
-test('REV limits each report to 80 extinguishers', async () => {
-  const report = makeReport(Array.from({ length: 81 }, (_, index) => ({ n: index + 1 })));
-  await assert.rejects(report.validate(), /máximo de 80 extintores/);
+test('REV limits each report to 100 extinguishers', async () => {
+  const report = makeReport(Array.from({ length: 101 }, (_, index) => ({ n: index + 1 })));
+  await assert.rejects(report.validate(), /máximo de 100 extintores/);
 });
 
 test('only admin and developer can save REV reports for previous periods', () => {

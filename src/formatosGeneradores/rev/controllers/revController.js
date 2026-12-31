@@ -99,8 +99,8 @@ function validateData(body) {
     && (typeof body.generalData.responsible !== 'string' || body.generalData.responsible.length > 200)) {
     errors.push('generalData.responsible debe ser texto de hasta 200 caracteres.');
   }
-  if (!Array.isArray(body?.extinguishers) || body.extinguishers.length > 80) {
-    errors.push('extinguishers debe ser una lista de hasta 80 extintores.');
+  if (!Array.isArray(body?.extinguishers) || body.extinguishers.length > 100) {
+    errors.push('extinguishers debe ser una lista de hasta 100 extintores.');
   } else {
     body.extinguishers.forEach((entry, index) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
