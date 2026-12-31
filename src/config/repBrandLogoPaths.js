@@ -6,6 +6,7 @@ module.exports = Object.freeze({
   BYD: 'https://drive.google.com/file/d/1zaeXpDo0Desr_bMosLfpwVsKtBKKCYCa/view?usp=drive_link',
   CHANGAN: 'https://drive.google.com/file/d/1nYk7a19WbUmyF2z8nyiCw7XoQfl_aRU2/view?usp=drive_link',
   CLEBER: 'https://drive.google.com/file/d/1skL1dKg10AcSlySh8F5I-pxzB_feNOMh/view?usp=drive_link',
+  CLC: 'https://drive.google.com/file/d/1skL1dKg10AcSlySh8F5I-pxzB_feNOMh/view?usp=drive_link',
   GAC: 'https://drive.google.com/file/d/1VJM7Mfaj0l8rt_Zxu09yeXDz8twFZUnk/view?usp=drive_link',
   GEELY: 'https://drive.google.com/file/d/1SUX7h6kWBrjpgYo9HBl55dxwTnMd4DXN/view?usp=drive_link',
   GWM: 'https://drive.google.com/file/d/1flD3OVsP3f2hrNFWjcVY1rxf2k2vNaLK/view?usp=drive_link',

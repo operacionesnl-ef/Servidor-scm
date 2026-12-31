@@ -13,7 +13,7 @@ const AREA_OPTIONS = [
   'Comedor', 'Bodega de lavado', 'Cuarto de herramientas',
   'Almacen de garantias', 'Recepcion de autos',
 ];
-const PRIORITY_OPTIONS = ['1', '2', '3', 'baja', 'media', 'alta', 'crítica'];
+const PRIORITY_OPTIONS = ['1', '2', '3', '4', 'baja', 'media', 'alta', 'crítica'];
 const STATUS_OPTIONS = ['TERMINADO', 'EN PROCESO', 'SIN AVANCE'];
 
 function isValidDate(value) {

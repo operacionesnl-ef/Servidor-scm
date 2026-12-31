@@ -40,6 +40,17 @@ test('validates and normalizes REP data, including separate corrective and preve
   assert.equal(result.value.documents.estudio_iluminacion, 'Cumple');
 });
 
+test('accepts every priority offered by the REP form and rejects unknown ones', () => {
+  const withPriority = (priority) => validateRepPayload(payload({
+    findings: [{ ...payload().findings[0], priority }],
+  }));
+  for (const priority of ['1', '2', '3', '4']) {
+    assert.deepEqual(withPriority(priority).errors, []);
+    assert.equal(withPriority(priority).value.findings[0].priority, priority);
+  }
+  assert.ok(withPriority('5').errors.some((error) => error.includes('prioridad del hallazgo 1')));
+});
+
 test('accepts a due date before the finding date', () => {
   const result = validateRepPayload(payload({
     findings: [{
